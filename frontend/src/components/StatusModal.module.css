@@ -1,0 +1,57 @@
+.dialog {
+  width: min(420px, calc(100vw - 32px));
+}
+
+.content {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 36px 32px 30px;
+  text-align: center;
+}
+
+.icon {
+  display: grid;
+  width: 58px;
+  height: 58px;
+  margin-bottom: 18px;
+  place-items: center;
+  border-radius: 50%;
+  font-size: 1.65rem;
+  font-weight: 800;
+}
+
+.success {
+  background: #dcfae6;
+  color: var(--color-success);
+}
+
+.error {
+  background: #fee4e2;
+  color: var(--color-danger);
+}
+
+.content h2 {
+  margin: 0;
+  font-size: 1.35rem;
+}
+
+.content p {
+  margin: 10px 0 24px;
+  color: var(--color-muted);
+  line-height: 1.55;
+}
+
+.button {
+  min-width: 120px;
+  min-height: 42px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--color-primary);
+  color: white;
+  font-weight: 700;
+}
+
+.button:hover {
+  background: var(--color-primary-dark);
+}

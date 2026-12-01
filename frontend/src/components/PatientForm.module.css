@@ -1,0 +1,99 @@
+.form {
+  display: grid;
+  gap: 20px;
+  padding: 30px;
+}
+
+.heading {
+  padding-bottom: 4px;
+}
+
+.heading .eyebrow {
+  margin-bottom: 6px;
+}
+
+.heading h2 {
+  margin: 0;
+  font-size: 1.6rem;
+  letter-spacing: -0.03em;
+}
+
+.heading > p:last-child {
+  margin: 8px 0 0;
+  color: var(--color-muted);
+  line-height: 1.5;
+}
+
+.field {
+  display: grid;
+  gap: 7px;
+}
+
+.field label,
+.label {
+  color: #344054;
+  font-size: 0.88rem;
+  font-weight: 700;
+}
+
+.field input {
+  width: 100%;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #d0d5dd;
+  border-radius: 9px;
+  background: white;
+  color: var(--color-text);
+  transition:
+    border-color 150ms ease,
+    box-shadow 150ms ease;
+}
+
+.field input:focus {
+  border-color: var(--color-primary);
+  outline: none;
+  box-shadow: 0 0 0 3px rgb(15 118 110 / 0.12);
+}
+
+.field input[aria-invalid='true'] {
+  border-color: #f04438;
+}
+
+.field input:disabled {
+  background: #f9fafb;
+}
+
+.phoneRow {
+  display: grid;
+  grid-template-columns: minmax(120px, 0.8fr) minmax(0, 1.2fr);
+  gap: 14px;
+}
+
+.error {
+  color: var(--color-danger);
+  font-size: 0.82rem;
+  line-height: 1.35;
+  animation: error-in 160ms ease both;
+}
+
+.submit {
+  min-height: 46px;
+  margin-top: 2px;
+}
+
+@keyframes error-in {
+  from {
+    opacity: 0;
+    transform: translateY(-3px);
+  }
+}
+
+@media (max-width: 520px) {
+  .form {
+    padding: 22px;
+  }
+
+  .phoneRow {
+    grid-template-columns: 1fr;
+  }
+}
