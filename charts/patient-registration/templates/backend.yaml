@@ -1,0 +1,149 @@
+{{- $name := printf "%s-backend" (include "pr.fullname" .) -}}
+{{- $storage := printf "%s-storage" (include "pr.fullname" .) -}}
+{{- $image := printf "%s:%s" .Values.backend.image.repository .Values.backend.image.tag -}}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    {{- include "pr.labels" . | nindent 4 }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  ports:
+    - name: http
+      port: {{ .Values.backend.port }}
+      targetPort: http
+---
+{{/*
+Uploaded patient document photos live on the public disk, which resolves to
+storage/app/public. This claim keeps them across pod restarts and is shared
+with the queue worker.
+*/}}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $storage }}
+  labels:
+    {{- include "pr.labels" . | nindent 4 }}
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: {{ .Values.backend.storage.size }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    {{- include "pr.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.backend.replicas }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ $name }}
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      securityContext:
+        runAsUser: 33
+        runAsGroup: 33
+        fsGroup: 33
+      initContainers:
+        # public/storage is a per-container symlink, so it is created for every
+        # pod rather than baked into the image.
+        - name: storage-link
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            # The data volume is empty on first start, which leaves any
+            # public/storage symlink from the image dangling. Create the target,
+            # drop the stale link, then link it for this pod.
+            - mkdir -p /var/www/html/storage/app/public && rm -f /var/www/html/public/storage && php artisan storage:link
+          envFrom:
+            - configMapRef:
+                name: {{ include "pr.configName" . }}
+            - secretRef:
+                name: {{ include "pr.secretName" . }}
+          volumeMounts:
+            - name: storage
+              mountPath: /var/www/html/storage
+            - name: env-file
+              mountPath: /var/www/html/.env
+              subPath: .env
+              readOnly: true
+      containers:
+        - name: backend
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          args:
+            {{- toYaml .Values.backend.args | nindent 12 }}
+          ports:
+            - name: http
+              containerPort: {{ .Values.backend.port }}
+          envFrom:
+            - configMapRef:
+                name: {{ include "pr.configName" . }}
+            - secretRef:
+                name: {{ include "pr.secretName" . }}
+          volumeMounts:
+            - name: storage
+              mountPath: /var/www/html/storage
+            - name: env-file
+              mountPath: /var/www/html/.env
+              subPath: .env
+              readOnly: true
+          startupProbe:
+            httpGet:
+              path: /up
+              port: http
+            periodSeconds: 2
+            timeoutSeconds: 3
+            failureThreshold: 60
+          readinessProbe:
+            httpGet:
+              path: /up
+              port: http
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 3
+          livenessProbe:
+            httpGet:
+              path: /up
+              port: http
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 6
+          lifecycle:
+            preStop:
+              exec:
+                command: ["sh", "-c", "sleep 2"]
+          resources:
+            {{- toYaml .Values.backend.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      terminationGracePeriodSeconds: 30
+      volumes:
+        - name: storage
+          persistentVolumeClaim:
+            claimName: {{ $storage }}
+        - name: env-file
+          secret:
+            secretName: {{ include "pr.envSecretName" . }}
+            items:
+              - key: .env
+                path: .env

@@ -1,0 +1,121 @@
+# Environment-independent defaults.
+#
+# Development-specific overrides live in values-dev.yaml. Anything that is
+# genuinely secret (database password, APP_KEY) is deliberately empty here and
+# supplied at deploy time from the untracked .env file.
+
+nameOverride: ""
+fullnameOverride: ""
+
+imagePullPolicy: IfNotPresent
+
+app:
+  name: Patient Registration
+  env: production
+  debug: "false"
+  url: http://localhost:8000
+  frontendUrl: http://localhost:5173
+  locale: en
+  # Laravel application key. Supplied by the orchestration layer.
+  key: ""
+
+backend:
+  image:
+    repository: patient-registration-backend
+    tag: latest
+  replicas: 1
+  port: 8000
+  # `artisan serve` strips environment variables that are not in its
+  # passthrough allowlist whenever a .env file exists on disk. --no-reload
+  # disables that filtering so the ConfigMap/Secret environment reaches the
+  # PHP server process. The .env file does not change at runtime, so the
+  # auto-reload behaviour it disables is not needed.
+  args:
+    - php
+    - artisan
+    - serve
+    - --host=0.0.0.0
+    - --port=8000
+    - --no-reload
+  storage:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi
+
+worker:
+  replicas: 1
+  # In development the worker is built under its own image reference so Tilt
+  # can attach a different live_update (sync + container restart) than the API.
+  # The Dockerfile is identical, so layers are shared in the build cache.
+  image:
+    repository: patient-registration-backend-worker
+    tag: latest
+  # Passed as container args so the image ENTRYPOINT still runs, matching the
+  # Compose service which overrides only the command.
+  args:
+    - php
+    - artisan
+    - queue:work
+    - --tries=3
+    - --timeout=60
+  resources:
+    requests:
+      cpu: 50m
+      memory: 192Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+
+frontend:
+  image:
+    repository: patient-registration-frontend
+    tag: latest
+  replicas: 1
+  port: 5173
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 768Mi
+
+postgres:
+  image:
+    repository: postgres
+    tag: 17-alpine
+  port: 5432
+  auth:
+    database: patient_registration
+    username: patient_registration
+    # Supplied by the orchestration layer.
+    password: ""
+  # Extra database created on first initialisation, used by the test suite.
+  testingDatabase: testing
+  storage:
+    size: 1Gi
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+migrations:
+  # Changing this value recreates the migration Job, which is what makes
+  # migrations re-run only when the migration files actually change.
+  revision: "0"
+  backoffLimit: 2
+  resources:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      cpu: "1"
+      memory: 512Mi

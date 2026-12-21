@@ -3,7 +3,14 @@ COMPOSE := docker compose
 BACKEND_REPO := https://github.com/brianfiszman/patient-registration-backend.git
 FRONTEND_REPO := https://github.com/brianfiszman/patient-registration-frontend.git
 
-.PHONY: help install up down reset migrate fresh storage-link backend-test frontend-test check logs sync sync-backend sync-frontend backend-sh frontend-sh ps
+KIND_CLUSTER := patient-registration
+K8S_NAMESPACE := patient-registration
+K8S_RELEASE := patient-registration
+HELM_CHART := charts/patient-registration
+SERVICE ?= backend
+
+.PHONY: help install up down reset migrate fresh storage-link backend-test frontend-test check logs sync sync-backend sync-frontend backend-sh frontend-sh ps \
+	dev-cluster dev-secrets dev-up dev-down dev-destroy dev-status dev-health dev-logs dev-restart dev-sh dev-migrate
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -62,3 +69,63 @@ frontend-sh: ## Open a shell in the frontend container
 
 ps: ## Show service status
 	$(COMPOSE) ps
+
+# ---------------------------------------------------------------------------
+# Kubernetes development environment
+# ---------------------------------------------------------------------------
+
+dev-cluster: ## Create the local kind cluster and namespace if missing
+	@kind get clusters 2>/dev/null | grep -qx $(KIND_CLUSTER) || \
+		kind create cluster --name $(KIND_CLUSTER) --wait 120s
+	@kubectl create namespace $(K8S_NAMESPACE) --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+	@echo "Cluster $(KIND_CLUSTER) ready (context kind-$(KIND_CLUSTER))"
+
+dev-secrets: ## Ensure .env exists and contains an APP_KEY
+	@[ -f .env ] || cp .env.example .env
+	@if ! grep -qE '^APP_KEY=base64:' .env; then \
+		key="base64:$$(openssl rand -base64 32)"; \
+		grep -v '^APP_KEY=' .env > .env.tmp; \
+		printf 'APP_KEY=%s\n' "$$key" >> .env.tmp; \
+		mv .env.tmp .env; \
+		echo "Generated APP_KEY in .env"; \
+	fi
+
+dev-up: dev-cluster dev-secrets ## Start the environment with hot reload (foreground)
+	@set -a; . ./.env; set +a; \
+		tilt up
+
+dev-down: ## Stop the environment but keep database and storage data
+	@# Tilt applies manifests with kubectl rather than creating a Helm
+	@# release, so the workloads are removed directly. PersistentVolumeClaims
+	@# are deliberately not deleted so data survives.
+	kubectl delete -n $(K8S_NAMESPACE) \
+		deployment,statefulset,service,configmap,secret \
+		-l app.kubernetes.io/part-of=patient-registration --ignore-not-found
+	@echo "Environment stopped. Persistent volumes were kept."
+
+dev-destroy: ## Stop the environment and delete all persistent data
+	kubectl delete namespace $(K8S_NAMESPACE) --ignore-not-found --wait
+	@echo "Environment and persistent data removed."
+
+dev-status: ## Show pods, services and persistent volume claims
+	kubectl get pods,svc,pvc -n $(K8S_NAMESPACE) -o wide
+
+dev-health: ## Show pod health and recent cluster events
+	@kubectl get pods -n $(K8S_NAMESPACE)
+	@echo ""
+	@kubectl get events -n $(K8S_NAMESPACE) --sort-by=.lastTimestamp | tail -n 15
+
+dev-logs: ## Follow logs for one service (SERVICE=backend|worker|frontend|postgres)
+	kubectl logs -n $(K8S_NAMESPACE) \
+		-l app.kubernetes.io/name=patient-registration-$(SERVICE) \
+		--all-containers -f --tail=100
+
+dev-restart: ## Restart one service (SERVICE=backend|worker|frontend|postgres)
+	kubectl rollout restart -n $(K8S_NAMESPACE) deploy/patient-registration-$(SERVICE)
+
+dev-sh: ## Open a shell in one service (SERVICE=backend|worker|frontend|postgres)
+	kubectl exec -n $(K8S_NAMESPACE) -it deploy/patient-registration-$(SERVICE) -- sh
+
+dev-migrate: ## Run database migrations manually
+	kubectl exec -n $(K8S_NAMESPACE) deploy/patient-registration-backend -- \
+		php artisan migrate --force

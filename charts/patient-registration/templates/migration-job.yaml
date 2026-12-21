@@ -1,0 +1,66 @@
+{{- $name := printf "%s-migrate" (include "pr.fullname" .) -}}
+{{- $jobName := printf "%s-%s" $name (.Values.migrations.revision | trunc 10) -}}
+{{- $image := printf "%s:%s" .Values.backend.image.repository .Values.backend.image.tag -}}
+{{/*
+Phase 2 of the startup sequence.
+
+This is a plain Job rather than a Helm hook on purpose: Tilt renders the chart
+with `helm template`, which excludes hooks, so a hook would never run. As a
+normal Job it is applied by the release, Tilt waits for it to complete, and
+resource_deps in the Tiltfile keeps the API and the worker from starting until
+it succeeds.
+
+The revision suffix is derived from the migration files by the Tiltfile. An
+unchanged revision leaves the Job untouched, so migrations are not re-run on
+every reload; a changed revision produces a new Job, and Tilt removes the old
+one.
+*/}}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $jobName }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: migrations
+    {{- include "pr.labels" . | nindent 4 }}
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ $name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsUser: 33
+        runAsGroup: 33
+        fsGroup: 33
+      containers:
+        - name: migrate
+          image: {{ $image }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["php", "artisan", "migrate", "--force"]
+          envFrom:
+            - configMapRef:
+                name: {{ include "pr.configName" . }}
+            - secretRef:
+                name: {{ include "pr.secretName" . }}
+          volumeMounts:
+            - name: env-file
+              mountPath: /var/www/html/.env
+              subPath: .env
+              readOnly: true
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: env-file
+          secret:
+            secretName: {{ include "pr.envSecretName" . }}
+            items:
+              - key: .env
+                path: .env

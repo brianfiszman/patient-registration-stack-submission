@@ -1,0 +1,28 @@
+# Development overrides layered on top of values.yaml.
+#
+# Applied by the Tiltfile. Keep production concerns out of this file.
+
+app:
+  env: local
+  debug: "true"
+
+backend:
+  image:
+    tag: dev
+  storage:
+    size: 1Gi
+
+worker:
+  image:
+    tag: dev
+  # In development the Tilt restart wrapper owns the process command, so the
+  # chart must not append container args to it.
+  args: []
+
+frontend:
+  image:
+    tag: dev
+
+postgres:
+  storage:
+    size: 1Gi

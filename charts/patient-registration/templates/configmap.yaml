@@ -1,0 +1,40 @@
+{{/*
+Non-secret application configuration. Mirrors the `x-backend-environment`
+anchor from compose.yaml so the Laravel app sees the same variables.
+*/}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "pr.configName" . }}
+  labels:
+    {{- include "pr.labels" . | nindent 4 }}
+data:
+  APP_NAME: {{ .Values.app.name | quote }}
+  APP_ENV: {{ .Values.app.env | quote }}
+  APP_DEBUG: {{ .Values.app.debug | quote }}
+  APP_URL: {{ .Values.app.url | quote }}
+  APP_LOCALE: {{ .Values.app.locale | quote }}
+  APP_FALLBACK_LOCALE: {{ .Values.app.locale | quote }}
+  APP_FAKER_LOCALE: en_US
+  APP_MAINTENANCE_DRIVER: file
+
+  LOG_CHANNEL: stack
+  LOG_STACK: single
+  LOG_LEVEL: debug
+
+  DB_CONNECTION: pgsql
+  DB_HOST: {{ printf "%s-postgres" (include "pr.fullname" .) | quote }}
+  DB_PORT: {{ .Values.postgres.port | quote }}
+  DB_DATABASE: {{ .Values.postgres.auth.database | quote }}
+  DB_USERNAME: {{ .Values.postgres.auth.username | quote }}
+
+  SESSION_DRIVER: array
+  CACHE_STORE: file
+  QUEUE_CONNECTION: database
+  FILESYSTEM_DISK: public
+
+  MAIL_MAILER: log
+  MAIL_FROM_ADDRESS: hello@example.com
+  MAIL_FROM_NAME: {{ .Values.app.name | quote }}
+
+  FRONTEND_URL: {{ .Values.app.frontendUrl | quote }}

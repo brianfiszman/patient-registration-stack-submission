@@ -1,6 +1,8 @@
 # Patient Registration Stack
 
-Self-contained Docker Compose stack for the Patient Registration challenge.
+Self-contained stack for the Patient Registration challenge, runnable with
+Docker Compose or with a Kubernetes development environment managed by Helm and
+Tilt.
 
 The application code is imported from two standalone repositories with Git
 subtree:
@@ -10,8 +12,16 @@ subtree:
 
 ## Requirements
 
+For Docker Compose:
+
 - Docker with Compose.
 - Git.
+
+For the Kubernetes development environment:
+
+- Docker, [kind](https://kind.sigs.k8s.io/), `kubectl`, [Helm](https://helm.sh/)
+  and [Tilt](https://tilt.dev/). See
+  [docs/kubernetes-dev.md](docs/kubernetes-dev.md).
 
 ## Quickstart
 
@@ -45,6 +55,38 @@ make check          # Run backend and frontend quality gates
 make logs           # Follow all service logs
 make ps             # Show service status
 ```
+
+## Kubernetes development environment
+
+For hot reload without image rebuilds or pod restarts, use the Kubernetes
+workflow instead of Compose:
+
+```bash
+make dev-up         # Create kind cluster if needed, start Tilt with hot reload
+make dev-status     # Show pods, services and persistent volume claims
+make dev-logs SERVICE=backend
+make dev-sh SERVICE=backend
+make dev-restart SERVICE=frontend
+make dev-migrate    # Run migrations manually
+make dev-down       # Stop workloads, keep database and uploaded photos
+make dev-destroy    # Remove the namespace and all persistent data
+```
+
+The entry point is `make dev-up`. Tilt enforces the startup order
+(postgres → migration Job → backend and worker → frontend) and syncs source
+changes into the running containers:
+
+- Backend edits are served by `php artisan serve` on the next request without a
+  rebuild or pod restart.
+- The queue worker restarts its process in place after a sync.
+- Frontend edits are pushed through Vite HMR over the forwarded port.
+- Changes to Composer/package dependencies or container configuration trigger
+  an image rebuild of the affected service only.
+
+The Helm chart lives in `charts/patient-registration/`, development Dockerfiles
+in `dev/docker/`, and orchestration in `Tiltfile`. See
+[docs/kubernetes-dev.md](docs/kubernetes-dev.md) for architecture, startup
+sequence details, hot reload mechanics, verification evidence and limitations.
 
 ## Synchronizing application code
 
