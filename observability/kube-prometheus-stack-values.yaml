@@ -1,0 +1,136 @@
+# Development values for prometheus-community/kube-prometheus-stack on the
+# local kind cluster.
+#
+# Chart version is pinned in the Makefile. The goal is a lightweight metrics
+# stack (Prometheus, Grafana, kube-state-metrics, node-exporter) that fits in
+# roughly 700-900 MB of RAM and keeps everything ephemeral.
+#
+# Not configured here on purpose:
+# - Alertmanager: disabled in dev; alert rules are introduced separately.
+# - Persistent storage: Prometheus and Grafana use emptyDir in dev.
+# - Ingress/TLS: access is through `make obs-urls` port-forwards only.
+
+alertmanager:
+  enabled: false
+
+# Alert rules are added deliberately in a later backlog item.
+defaultRules:
+  create: false
+
+# Only keep the scrape targets needed for the app dashboard:
+# - kubelet provides cAdvisor container CPU/memory metrics.
+# - kube-state-metrics provides pod/deployment/job state.
+# - node-exporter provides node resource metrics.
+# Control-plane and DNS targets are unnecessary for this local dev view and
+# are often unreachable inside kind.
+kubeApiServer:
+  enabled: false
+kubeControllerManager:
+  enabled: false
+coreDns:
+  enabled: false
+kubeDns:
+  enabled: false
+kubeEtcd:
+  enabled: false
+kubeScheduler:
+  enabled: false
+kubeProxy:
+  enabled: false
+kubelet:
+  enabled: true
+
+prometheusOperator:
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 250m
+      memory: 256Mi
+  prometheusConfigReloader:
+    resources:
+      requests:
+        cpu: 20m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+  admissionWebhooks:
+    enabled: false
+  tls:
+    enabled: false
+
+prometheus:
+  service:
+    type: ClusterIP
+  prometheusSpec:
+    retention: 24h
+    scrapeInterval: 30s
+    evaluationInterval: 30s
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: 500m
+        memory: 512Mi
+    # Ephemeral TSDB on purpose: no storageSpec in the local dev environment.
+
+grafana:
+  enabled: true
+  defaultDashboardsEnabled: true
+  # Grafana admin credentials are created by `make obs-secrets` in the
+  # untracked .env file and stored in a Kubernetes Secret, never here.
+  admin:
+    existingSecret: grafana-admin
+    userKey: admin-user
+    passwordKey: admin-password
+  service:
+    type: ClusterIP
+    port: 80
+  persistence:
+    enabled: false
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 384Mi
+  sidecar:
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 100m
+        memory: 128Mi
+    dashboards:
+      enabled: true
+      label: grafana_dashboard
+      labelValue: "1"
+      searchNamespace: ALL
+    datasources:
+      enabled: true
+      uid: prometheus
+      alertmanager:
+        enabled: false
+
+kube-state-metrics:
+  resources:
+    requests:
+      cpu: 20m
+      memory: 64Mi
+    limits:
+      cpu: 100m
+      memory: 256Mi
+
+prometheus-node-exporter:
+  resources:
+    requests:
+      cpu: 10m
+      memory: 24Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi

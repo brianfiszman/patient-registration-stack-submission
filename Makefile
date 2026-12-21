@@ -8,9 +8,15 @@ K8S_NAMESPACE := patient-registration
 K8S_RELEASE := patient-registration
 HELM_CHART := charts/patient-registration
 SERVICE ?= backend
+OBS_NAMESPACE := observability
+OBS_RELEASE := obs
+KPS_CHART_VERSION := 96.9.1
+OBS_GRAFANA_PORT ?= 3000
+OBS_PROMETHEUS_PORT ?= 9090
 
 .PHONY: help install up down reset migrate fresh storage-link backend-test frontend-test check logs sync sync-backend sync-frontend backend-sh frontend-sh ps \
-	dev-cluster dev-secrets dev-up dev-down dev-destroy dev-status dev-health dev-logs dev-restart dev-sh dev-migrate
+	dev-cluster dev-secrets dev-up dev-down dev-destroy dev-status dev-health dev-logs dev-restart dev-sh dev-migrate \
+	obs-check obs-secrets obs-up obs-down obs-status obs-urls
 
 help:
 	@grep -E '^[a-zA-Z_-]+:.*?## ' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-16s\033[0m %s\n", $$1, $$2}'
@@ -129,3 +135,84 @@ dev-sh: ## Open a shell in one service (SERVICE=backend|worker|frontend|postgres
 dev-migrate: ## Run database migrations manually
 	kubectl exec -n $(K8S_NAMESPACE) deploy/patient-registration-backend -- \
 		php artisan migrate --force
+
+# ---------------------------------------------------------------------------
+# Observability (opt-in, separate namespace)
+# ---------------------------------------------------------------------------
+
+obs-check:
+	@current=$$(kubectl config current-context 2>/dev/null || true); \
+		if [ "$$current" != "kind-$(KIND_CLUSTER)" ]; then \
+			echo "Refusing to manage observability on context '$$current' (expected kind-$(KIND_CLUSTER))."; \
+			exit 1; \
+		fi
+	@kind get clusters 2>/dev/null | grep -qx $(KIND_CLUSTER) || { \
+		echo "kind cluster $(KIND_CLUSTER) not found. Run 'make dev-cluster' or 'make dev-up' first."; \
+		exit 1; \
+	}
+
+obs-secrets: ## Ensure .env contains Grafana admin credentials
+	@[ -f .env ] || cp .env.example .env
+	@if ! grep -qE '^GRAFANA_ADMIN_USER=.+' .env; then \
+		[ -s .env ] && [ -n "$$(tail -c 1 .env)" ] && printf '\n' >> .env; \
+		grep -v '^GRAFANA_ADMIN_USER=' .env > .env.tmp || true; \
+		printf 'GRAFANA_ADMIN_USER=admin\n' >> .env.tmp; \
+		mv .env.tmp .env; \
+	fi
+	@if ! grep -qE '^GRAFANA_ADMIN_PASSWORD=.+' .env; then \
+		[ -s .env ] && [ -n "$$(tail -c 1 .env)" ] && printf '\n' >> .env; \
+		password="$$(openssl rand -hex 16)"; \
+		grep -v '^GRAFANA_ADMIN_PASSWORD=' .env > .env.tmp || true; \
+		printf 'GRAFANA_ADMIN_PASSWORD=%s\n' "$$password" >> .env.tmp; \
+		mv .env.tmp .env; \
+		echo "Generated GRAFANA_ADMIN_PASSWORD in .env"; \
+	fi
+
+obs-up: obs-check obs-secrets ## Install the observability stack and app dashboard
+	@set -a; . ./.env; set +a; \
+		helm repo add prometheus-community https://prometheus-community.github.io/helm-charts >/dev/null 2>&1 || true; \
+		helm repo update prometheus-community >/dev/null; \
+		kubectl create namespace $(OBS_NAMESPACE) --dry-run=client -o yaml | kubectl apply -f - >/dev/null; \
+		kubectl create secret generic grafana-admin -n $(OBS_NAMESPACE) \
+			--from-literal=admin-user="$$GRAFANA_ADMIN_USER" \
+			--from-literal=admin-password="$$GRAFANA_ADMIN_PASSWORD" \
+			--dry-run=client -o yaml | kubectl apply -f - >/dev/null; \
+		helm upgrade --install $(OBS_RELEASE) prometheus-community/kube-prometheus-stack \
+			--version $(KPS_CHART_VERSION) \
+			--namespace $(OBS_NAMESPACE) \
+			-f observability/kube-prometheus-stack-values.yaml \
+			--wait --timeout 5m; \
+		for i in $$(seq 1 30); do \
+			kubectl get statefulset prometheus-$(OBS_RELEASE)-kube-prometheus-stack-prometheus -n $(OBS_NAMESPACE) >/dev/null 2>&1 && break; \
+			sleep 1; \
+		done; \
+		kubectl rollout status statefulset/prometheus-$(OBS_RELEASE)-kube-prometheus-stack-prometheus \
+			-n $(OBS_NAMESPACE) --timeout=180s; \
+		kubectl apply -f observability/manifests/app-dashboard-configmap.yaml >/dev/null; \
+		echo ""; \
+		echo "Observability stack is ready."; \
+		echo "Run 'make obs-urls' in another terminal, then open:"; \
+		echo "  Grafana:    http://localhost:$(OBS_GRAFANA_PORT)"; \
+		echo "  Prometheus: http://localhost:$(OBS_PROMETHEUS_PORT)"; \
+		echo "Grafana user: $$GRAFANA_ADMIN_USER (password stored in .env)"
+
+obs-down: obs-check ## Remove the observability stack (app data is untouched)
+	@# Delete the Prometheus CR while the operator is still running so it can
+	@# clean up its StatefulSet and remove its finalizer. Otherwise Helm may
+	@# delete the operator first and leave the namespace terminating forever.
+	@if kubectl get ns $(OBS_NAMESPACE) >/dev/null 2>&1 && \
+		kubectl get crd prometheuses.monitoring.coreos.com >/dev/null 2>&1; then \
+		kubectl delete prometheus -n $(OBS_NAMESPACE) --all --ignore-not-found --timeout=120s || true; \
+	fi
+	-helm uninstall $(OBS_RELEASE) -n $(OBS_NAMESPACE) --wait --timeout 2m
+	-kubectl delete namespace $(OBS_NAMESPACE) --ignore-not-found --wait
+	@echo "Observability stack removed. Application namespace and data were not touched."
+
+obs-status: obs-check ## Show observability pods, services and Helm release
+	@helm status $(OBS_RELEASE) -n $(OBS_NAMESPACE) 2>/dev/null | head -n 6 || echo "Release $(OBS_RELEASE) is not installed."
+	@echo ""
+	kubectl get pods,svc -n $(OBS_NAMESPACE) -o wide 2>&1 || true
+
+obs-urls: obs-check ## Port-forward Grafana and Prometheus (foreground)
+	@OBS_NAMESPACE=$(OBS_NAMESPACE) OBS_GRAFANA_PORT=$(OBS_GRAFANA_PORT) OBS_PROMETHEUS_PORT=$(OBS_PROMETHEUS_PORT) \
+		./observability/port-forward.sh
