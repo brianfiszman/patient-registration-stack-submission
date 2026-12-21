@@ -97,23 +97,26 @@ spec:
             - name: init
               mountPath: /docker-entrypoint-initdb.d
               readOnly: true
-          # A started container is not a ready database: these probes run
-          # pg_isready so dependent resources only proceed on a real listener.
+          # A started container is not a ready database. The probe connects
+          # over TCP, not the Unix socket: during first-time database
+          # initialisation the entrypoint runs a temporary socket-only server,
+          # which would satisfy a socket probe before the real server is
+          # listening and before dependent pods can connect.
           startupProbe:
             exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             periodSeconds: 2
             timeoutSeconds: 5
             failureThreshold: 60
           readinessProbe:
             exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             periodSeconds: 5
             timeoutSeconds: 5
             failureThreshold: 6
           livenessProbe:
             exec:
-              command: ["sh", "-c", "pg_isready -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
+              command: ["sh", "-c", "pg_isready -h 127.0.0.1 -U \"$POSTGRES_USER\" -d \"$POSTGRES_DB\""]
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 6

@@ -117,9 +117,11 @@ unchanged and available.
 The phase ordering is enforced by Tilt `resource_deps` and Kubernetes probes,
 not by documentation alone:
 
-1. **Infrastructure** — PostgreSQL Deployment has a `pg_isready` startup,
-   readiness and liveness probe. The migration Job depends on the postgres
-   resource, so it is not created until the database is ready.
+1. **Infrastructure** — PostgreSQL Deployment has a TCP `pg_isready`
+   startup, readiness and liveness probe (TCP is not available until the real
+   server starts, unlike the socket-only temporary server used during initial
+   database setup). The migration Job depends on the postgres resource, so it
+   is not created until the database is ready.
 2. **Migrations** — a Kubernetes `Job` runs
    `php artisan migrate --force` before the API and worker are applied. If the
    Job fails, Tilt does not create or update the dependent resources.
