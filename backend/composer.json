@@ -1,6 +1,6 @@
 {
     "$schema": "https://getcomposer.org/schema.json",
-    "name": "patient-registration/backend",
+    "name": "challenge/patient-registration-backend",
     "type": "project",
     "description": "Laravel API for the Patient Registration challenge.",
     "keywords": ["laravel", "api", "patient-registration"],
