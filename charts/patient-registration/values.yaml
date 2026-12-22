@@ -16,6 +16,10 @@ app:
   url: http://localhost:8000
   frontendUrl: http://localhost:5173
   locale: en
+  # Laravel log channel and stack. Development overrides the channel to
+  # "stderr" so container logs are collected by the observability stack.
+  logChannel: stack
+  logStack: single
   # Laravel application key. Supplied by the orchestration layer.
   key: ""
 

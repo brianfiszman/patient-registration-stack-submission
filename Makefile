@@ -11,6 +11,8 @@ SERVICE ?= backend
 OBS_NAMESPACE := observability
 OBS_RELEASE := obs
 KPS_CHART_VERSION := 96.9.1
+LOKI_CHART_VERSION := 7.7.0
+ALLOY_CHART_VERSION := 1.17.0
 OBS_GRAFANA_PORT ?= 3000
 OBS_PROMETHEUS_PORT ?= 9090
 
@@ -188,6 +190,20 @@ obs-up: obs-check obs-secrets ## Install the observability stack and app dashboa
 		done; \
 		kubectl rollout status statefulset/prometheus-$(OBS_RELEASE)-kube-prometheus-stack-prometheus \
 			-n $(OBS_NAMESPACE) --timeout=180s; \
+		helm repo add grafana https://grafana.github.io/helm-charts >/dev/null 2>&1 || true; \
+		helm repo update grafana >/dev/null; \
+		helm upgrade --install loki grafana/loki \
+			--version $(LOKI_CHART_VERSION) \
+			--namespace $(OBS_NAMESPACE) \
+			-f observability/loki-values.yaml \
+			--wait --timeout 5m; \
+		helm upgrade --install alloy grafana/alloy \
+			--version $(ALLOY_CHART_VERSION) \
+			--namespace $(OBS_NAMESPACE) \
+			-f observability/alloy-values.yaml \
+			--wait --timeout 5m; \
+		kubectl apply -f observability/manifests/loki-datasource-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/logs-dashboard-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/app-dashboard-configmap.yaml >/dev/null; \
 		echo ""; \
 		echo "Observability stack is ready."; \
@@ -204,7 +220,10 @@ obs-down: obs-check ## Remove the observability stack (app data is untouched)
 		kubectl get crd prometheuses.monitoring.coreos.com >/dev/null 2>&1; then \
 		kubectl delete prometheus -n $(OBS_NAMESPACE) --all --ignore-not-found --timeout=120s || true; \
 	fi
+	@if helm status alloy -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall alloy -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
+	@if helm status loki -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall loki -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
 	-helm uninstall $(OBS_RELEASE) -n $(OBS_NAMESPACE) --wait --timeout 2m
+	@pkill -f "[k]ubectl port-forward -n $(OBS_NAMESPACE)" 2>/dev/null || true
 	-kubectl delete namespace $(OBS_NAMESPACE) --ignore-not-found --wait
 	@echo "Observability stack removed. Application namespace and data were not touched."
 

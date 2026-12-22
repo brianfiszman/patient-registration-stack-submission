@@ -5,6 +5,9 @@
 app:
   env: local
   debug: "true"
+  # Write Laravel logs to the container stderr stream so they are visible via
+  # kubectl logs and collected by the observability stack (Loki/Alloy).
+  logChannel: stderr
 
 backend:
   image:

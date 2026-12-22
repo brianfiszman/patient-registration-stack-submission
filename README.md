@@ -90,21 +90,23 @@ sequence details, hot reload mechanics, verification evidence and limitations.
 
 ## Observability (opt-in)
 
-A lightweight observability stack (kube-prometheus-stack: Prometheus, Grafana,
-kube-state-metrics, node-exporter) can be installed in a separate
+A lightweight observability stack can be installed in a separate
 `observability` namespace:
 
 ```bash
-make obs-up         # install/upgrade metrics stack and application dashboard
-make obs-status     # show release, pods and services
+make obs-up         # install/upgrade metrics + logs stack and dashboards/datasources
+make obs-status     # show releases, pods and services
 make obs-urls       # port-forward Grafana (3000) and Prometheus (9090)
 make obs-down       # remove observability resources (app data untouched)
 ```
 
-Grafana credentials are generated into the untracked `.env` file by
-`make obs-secrets` (called from `make obs-up`). See
+Metrics use kube-prometheus-stack (Prometheus, Grafana, kube-state-metrics,
+node-exporter). Logs use Loki + Grafana Alloy; the dev overlay sends Laravel,
+worker and migration logs to `stderr`, and both an application dashboard and a
+logs dashboard are provisioned as code. Grafana credentials are generated into
+the untracked `.env` file by `make obs-secrets` (called from `make obs-up`). See
 [docs/observability.md](docs/observability.md) for architecture, resource
-budget, dashboard panels and verification evidence.
+budget, dashboards, logging pipeline and verification evidence.
 
 ## Synchronizing application code
 

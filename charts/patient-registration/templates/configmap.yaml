@@ -18,8 +18,8 @@ data:
   APP_FAKER_LOCALE: en_US
   APP_MAINTENANCE_DRIVER: file
 
-  LOG_CHANNEL: stack
-  LOG_STACK: single
+  LOG_CHANNEL: {{ .Values.app.logChannel | quote }}
+  LOG_STACK: {{ .Values.app.logStack | quote }}
   LOG_LEVEL: debug
 
   DB_CONNECTION: pgsql
