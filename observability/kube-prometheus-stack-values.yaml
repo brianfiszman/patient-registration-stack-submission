@@ -93,11 +93,11 @@ grafana:
     enabled: false
   resources:
     requests:
-      cpu: 50m
-      memory: 128Mi
+      cpu: 70m
+      memory: 192Mi
     limits:
-      cpu: 500m
-      memory: 384Mi
+      cpu: 700m
+      memory: 640Mi
   sidecar:
     resources:
       requests:
@@ -111,11 +111,25 @@ grafana:
       label: grafana_dashboard
       labelValue: "1"
       searchNamespace: ALL
+      # The chart's sidecar reloads Grafana through the admin provisioning API.
+      # A cold start can take longer than the sidecar's 10s default while
+      # plugins install and SQLite locks are contended; a short timeout cancels
+      # the provisioning transaction and can leave Grafana's DB failing.
+      env:
+        REQ_TIMEOUT: "120"
+        HEALTH_PORT: "8084"
+      maxTotalRetries: 5
+      maxReadRetries: 1
     datasources:
       enabled: true
       uid: prometheus
       alertmanager:
         enabled: false
+      env:
+        REQ_TIMEOUT: "120"
+        HEALTH_PORT: "8082"
+      maxTotalRetries: 5
+      maxReadRetries: 1
 
 kube-state-metrics:
   resources:
