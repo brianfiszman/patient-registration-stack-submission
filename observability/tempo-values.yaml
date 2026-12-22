@@ -14,6 +14,21 @@ tempo:
     limits:
       cpu: 300m
       memory: 384Mi
+  metricsGenerator:
+    enabled: true
+    processor:
+      local_blocks:
+        filter_server_spans: false
+        flush_to_storage: false
+    storage:
+      path: /tmp/tempo
+    traces_storage:
+      path: /tmp/traces
+  overrides:
+    defaults:
+      metrics_generator:
+        processors:
+          - local-blocks
   receivers:
     otlp:
       protocols:

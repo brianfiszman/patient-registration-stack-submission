@@ -40,7 +40,7 @@ Implemented scope:
 | Log source | All pods in `patient-registration` (backend, worker, frontend, postgres, migration Jobs) |
 | Trace source | Laravel backend HTTP requests and queue jobs (worker), exported over OTLP/HTTP to the OTel Collector |
 | Loki mode | `SingleBinary`, filesystem storage on ephemeral `emptyDir`, `48h` retention |
-| Tempo mode | single binary, local filesystem on ephemeral storage, `24h` retention |
+| Tempo mode | single binary, local filesystem on ephemeral storage, `24h` retention, metrics-generator `local-blocks` enabled for TraceQL metrics/Drilldown |
 | Alerting | Alertmanager disabled in dev; custom Prometheus rules in `observability/manifests/alert-rules.yaml` enabled |
 | Default Prometheus rules | Disabled in dev (`defaultRules.create: false`); project-specific dev rules are loaded instead |
 | Storage | Ephemeral (`emptyDir`); no PVC for Prometheus, Grafana, Loki or Tempo in dev |
@@ -251,7 +251,11 @@ Laravel backend / queue worker
 - `observability/tempo-values.yaml` installs `grafana/tempo` (`1.24.4`,
   image `grafana/tempo:2.9.0`) as a single-replica StatefulSet with local
   filesystem storage on ephemeral storage, 24h retention, reporting disabled,
-  64 MB memory ballast and a ServiceMonitor labeled `release: obs`.
+  64 MB memory ballast and a ServiceMonitor labeled `release: obs`. The Tempo
+  metrics-generator is enabled with only the `local-blocks` processor
+  (`/tmp/tempo` metrics storage, `/tmp/traces` WAL, `flush_to_storage: false`)
+  so Grafana Traces Drilldown and TraceQL metrics (`| rate()`,
+  `histogram_over_time`) work without remote-writing metrics to Prometheus.
 - `observability/manifests/tempo-datasource-configmap.yaml` provisions the
   Tempo datasource (`uid: tempo`) with node graph enabled and
   traces-to-logs links to Loki. The Loki datasource defines a `TraceID` derived
@@ -447,6 +451,7 @@ curl -s 'http://localhost:3200/api/search?q=%7Bresource.service.name%3D%22patien
 | Dashboard/datasource missing in Grafana | Wait 10-20s on re-runs or ~1-2 minutes on cold start for the sidecars; confirm the ConfigMap has label `grafana_dashboard: "1"` or `grafana_datasource: "1"` and inspect `kubectl logs -n observability deploy/obs-grafana -c grafana-sc-dashboard` / `grafana-sc-datasources`. |
 | Prometheus target down | Check the ServiceMonitor has `release: obs`, the Service/port name matches (`http` for backend, `metrics` for collector), and the endpoint responds: `kubectl exec`/port-forward to `/metrics`; inspect Prometheus target page. Right after `make obs-up`, a target or rule showing `unknown` for ~1 minute is expected while Prometheus reloads its config; wait ~60-90s before investigating. |
 | No traces in Tempo | Confirm `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` in `patient-registration-config`; check backend/worker logs; `kubectl logs -n observability deploy/otel-collector`; test `curl -s http://localhost:3200/ready`; generate a request (`/api/patients`) and search Tempo again. |
+| Grafana Drilldown Traces "No data" / Tempo returns "empty ring" for TraceQL metrics | Confirm `tempo.metricsGenerator.enabled: true` with the `local-blocks` processor in `observability/tempo-values.yaml`, check `kubectl logs -n observability tempo-0` has no `metrics-generator is not configured` or `empty ring`, and test `/api/metrics/query_range` with a `rate()` TraceQL query on port 3200 after generating a request (~20-30s). Simple trace search does not use the metrics generator. |
 | No logs in Loki | Confirm `LOG_CHANNEL=stderr` in the ConfigMap, `kubectl logs` shows app logs, Alloy is Running and tailing: `kubectl logs -n observability ds/alloy`; verify `namespace="patient-registration"` in LogQL. |
 | Test alert stuck firing | Delete temporary resources; `increase()`-based pod alerts stay active until their 10-15 minute window expires; re-check `/api/v1/alerts`. |
 | Queue jobs stuck / failed | `kubectl logs -n patient-registration deploy/patient-registration-worker`; `kubectl exec -n patient-registration deploy/patient-registration-backend -- php artisan queue:retry all`; inspect `laravel_queue_depth` / `laravel_queue_failed_jobs` on `/metrics`. |
