@@ -8,8 +8,8 @@ Guidance for agents working in the Patient Registration stack.
    the stack, subtrees, Compose, Makefile, or environment configuration.
 2. Read `docs/agent-context.md` for the durable project memory: current state,
    decisions, known issues, incidents and backlog links. For human navigation
-   and all URLs/dashboards, start at the in-repo wiki
-   [`docs/wiki/README.md`](docs/wiki/README.md).
+   and all URLs/dashboards, start at the
+   [GitHub Wiki](https://github.com/brianfiszman/patient-registration-stack-submission/wiki).
 3. Load the matching domain skill before touching that area:
    - `observability-stack` — `make obs-*`, Helm values, Grafana/Tempo/Loki/OTel
      ops, hardening, clean-checkout verification.

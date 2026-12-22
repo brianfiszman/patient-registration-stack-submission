@@ -11,7 +11,9 @@ decision or backlog change. Keep entries dated and commit-referenced; link to
 docs/skills instead of copying long procedures. If a lesson is reusable during
 work, also add it to the matching skill under `.opencode/skills/` or AGENTS.md.
 Human-facing navigation, local URLs/dashboards and runbooks live in the
-in-repo wiki at [`docs/wiki/README.md`](wiki/README.md).
+GitHub Wiki:
+[`patient-registration-stack-submission/wiki`](https://github.com/brianfiszman/patient-registration-stack-submission/wiki)
+(separate wiki Git repository, not committed under `docs/`).
 
 ## Snapshot — 2026-12-21
 
@@ -87,9 +89,13 @@ in-repo wiki at [`docs/wiki/README.md`](wiki/README.md).
 7. **Agent coordination and memory are part of the repo.** Root `AGENTS.md` +
    `docs/agent-context.md` + skills under `.opencode/skills/` are durable
    context. Human-facing navigation, URLs, dashboards and runbooks live in the
-   in-repo wiki (`docs/wiki/README.md`). Parallel agents use single-writer per
-   file, a read-only live validator, and a release gate that reviews and pushes.
-   Follow-ups go into GitHub Project #9 with problem + acceptance criteria.
+   **GitHub Wiki**
+   (https://github.com/brianfiszman/patient-registration-stack-submission/wiki),
+   which is its own Git repository (`patient-registration-stack-submission.wiki.git`);
+   keep wiki content there, not duplicated under `docs/`. Parallel agents
+   use single-writer per file, a read-only live validator, and a release gate
+   that reviews and pushes. Follow-ups go into GitHub Project #9 with problem +
+   acceptance criteria.
 
 ## Incidents and reusable lessons
 
