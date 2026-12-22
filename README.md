@@ -111,7 +111,8 @@ credentials are generated into the untracked `.env` file by `make obs-secrets`
 (called from `make obs-up`). See
 [docs/observability.md](docs/observability.md) for architecture, resource
 budget, dashboards, alert rules, logging/tracing pipelines and verification
-evidence.
+evidence, and [docs/promql-queries.md](docs/promql-queries.md) for the prebuilt
+PromQL query guide.
 
 ## Synchronizing application code
 

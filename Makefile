@@ -234,6 +234,9 @@ obs-up: obs-check obs-secrets ## Install the observability stack and app dashboa
 		kubectl apply -f observability/manifests/postgres-dashboard-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/traces-dashboard-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/app-dashboard-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/golden-signals-dashboard-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/infrastructure-dashboard-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/observability-dashboard-configmap.yaml >/dev/null; \
 		echo ""; \
 		echo "Observability stack is ready."; \
 		echo "Run 'make obs-urls' in another terminal, then open:"; \

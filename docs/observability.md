@@ -16,6 +16,10 @@ Implemented scope:
 - **Phase 3 (Traces)** — OpenTelemetry Collector, Grafana Tempo, Laravel
   backend/queue-worker OTLP instrumentation, Loki↔Tempo correlation and a traces
   dashboard.
+- **Operational dashboards and queries** — Golden Signals & SLO,
+  Infrastructure & Capacity, and Observability Stack dashboards provisioned as
+  code, plus a ready-to-use PromQL query guide in
+  [promql-queries.md](promql-queries.md).
 
 ## Scope and decisions
 
@@ -301,6 +305,47 @@ files sequentially.
 - Tempo TraceQL tables: Recent Traces, Backend HTTP Spans, Queue Job Spans
   (click a trace id to open the waterfall view in Explore).
 
+### `Patient Registration - Golden Signals & SLO` (16 panels)
+
+- Stat panels: Availability (5m), Request Rate, 5xx Error Ratio (5m), Avg
+  Latency (5m), Queue Depth, Failed Jobs, Postgres Up, Active Alerts.
+- Time series: HTTP Request Rate by Route and Status, HTTP Error Ratio over
+  Time (5xx/4xx), Average HTTP Request Duration by Route, HTTP 5xx Error Ratio
+  by Route, Queue Depth and Failed Jobs, Queue Job Rate, Deployment
+  Availability Ratio, Pod Restarts (1h).
+- Provisioned from `observability/manifests/golden-signals-dashboard-configmap.yaml`.
+
+### `Patient Registration - Infrastructure & Capacity` (18 panels)
+
+- Stat panels: Node CPU Usage, Node Memory Usage, Node Disk Used (/var), App
+  CPU (cores), App Memory, Observability Memory, Pods Not Ready, Deployments
+  Underprovisioned.
+- Time series: Node CPU Usage Over Time, Node Memory Usage Over Time, Node
+  Filesystem Used (/var), Node Network Throughput, Pod CPU Usage, Pod Memory
+  Working Set, Pod CPU Throttling, Pod Memory vs Limit, Pod Restarts (15m),
+  Deployment Replicas: Available vs Desired.
+- Provisioned from `observability/manifests/infrastructure-dashboard-configmap.yaml`.
+
+### `Patient Registration - Observability Stack` (21 panels)
+
+- Stat panels: Targets Up, Targets Down, Firing Alerts, Pending Alerts, Config
+  Reload OK, Rule Eval Age, Stack Pods Not Ready, Stack Memory.
+- Time series: Target Status by Job, Observability Pod Readiness, Prometheus
+  TSDB Head Series, Prometheus TSDB WAL and Blocks, Prometheus Rule Evaluation,
+  Prometheus Active Queries, OTel Span Pipeline, OTel Exporter Queue
+  Utilization, Tempo Span and Trace Rate, Tempo Discarded Spans (5m),
+  Observability Memory by Pod.
+- Tables: Active Alerts (firing/pending), Targets Down (empty when healthy).
+- Provisioned from `observability/manifests/observability-dashboard-configmap.yaml`.
+
+### Prebuilt PromQL queries
+
+`docs/promql-queries.md` collects ready-to-paste PromQL queries for ad-hoc
+debugging and for the operational dashboards above: service health/RED,
+queue/worker, Kubernetes workloads and migrations, container and node capacity,
+PostgreSQL, traces (OTel Collector/Tempo), observability self-monitoring,
+alerts, and the label/operator gotchas specific to this stack.
+
 ## Runbook
 
 ### Clean checkout
@@ -429,8 +474,16 @@ Verified against the local kind cluster `patient-registration`:
   returned live counts.
 - **Grafana as code**: datasources `Prometheus` (`uid: prometheus`), `Loki`
   (`uid: loki`) and `Tempo` (`uid: tempo`) provisioned automatically;
-  dashboards loaded through the API with 23, 15, 9 and 9 panels; Loki
-  datasource proxy queries succeeded.
+  the original four dashboards loaded through the API with 23, 15, 9 and 9
+  panels; Loki datasource proxy queries succeeded.
+- **Operational dashboards**: the three additional dashboards (`Golden Signals
+  & SLO` 16 panels, `Infrastructure & Capacity` 18 panels, `Observability
+  Stack` 21 panels) provision through the Grafana sidecar from their ConfigMaps
+  and load through the API with the expected panel counts; every PromQL
+  expression was executed against the live Prometheus over the last hour and
+  returns data or a controlled `0` (the Active Alerts and Targets Down tables
+  are intentionally empty when everything is healthy). The prebuilt queries are
+  documented in `docs/promql-queries.md`.
 - **Alert rules**: all 5 rules loaded with `health=ok`. A temporary failed Job
   named `patient-registration-migrate-failtest` triggered
   `PatientRegistrationMigrationJobFailed` firing; a temporary broken Deployment
@@ -462,8 +515,8 @@ Verified against the local kind cluster `patient-registration`:
   missing dashboards). After setting `REQ_TIMEOUT=120` and distinct sidecar
   health ports and raising Grafana resources (`5ead169`), `make obs-down` +
   fresh `make obs-up` succeeded cleanly: Grafana 3/3 Running with 0 restarts,
-  health `database: ok`, 3 datasources and all 4 dashboards loaded (23/9/15/9
-  panels); Prometheus settled at 13/13 targets UP and 5 rules `health=ok`,
+  health `database: ok`, 3 datasources and all 4 dashboards existing at that
+  commit loaded (23/9/15/9 panels); Prometheus settled at 13/13 targets UP and 5 rules `health=ok`,
   alert count 0, `pg_up=1`, Laravel and OTel Collector series scraped; Tempo
   returned traces and Loki returned worker logs with `trace_id`; total
   observability working set was ~918 MiB. On this cold start Prometheus
