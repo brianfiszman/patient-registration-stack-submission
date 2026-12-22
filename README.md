@@ -10,6 +10,10 @@ subtree:
 - `backend/`: Laravel API and queue worker.
 - `frontend/`: React client.
 
+See the in-repo wiki at [docs/wiki/README.md](docs/wiki/README.md) for
+navigation, all local URLs/dashboards, architecture, verification, operations,
+agent workflow and backlog links.
+
 ## Requirements
 
 For Docker Compose:
