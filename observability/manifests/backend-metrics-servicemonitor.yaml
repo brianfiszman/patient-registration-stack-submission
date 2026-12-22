@@ -1,0 +1,22 @@
+# ServiceMonitor for the Laravel application metrics endpoint (/metrics).
+# The backend Service lives in the patient-registration namespace; Prometheus
+# discovers this ServiceMonitor through its `release: obs` selector.
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: patient-registration-backend
+  namespace: observability
+  labels:
+    release: obs
+spec:
+  namespaceSelector:
+    matchNames:
+      - patient-registration
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: patient-registration-backend
+  endpoints:
+    - port: http
+      path: /metrics
+      interval: 30s
+      scrapeTimeout: 10s

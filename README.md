@@ -101,12 +101,14 @@ make obs-down       # remove observability resources (app data untouched)
 ```
 
 Metrics use kube-prometheus-stack (Prometheus, Grafana, kube-state-metrics,
-node-exporter). Logs use Loki + Grafana Alloy; the dev overlay sends Laravel,
-worker and migration logs to `stderr`, and both an application dashboard and a
-logs dashboard are provisioned as code. Grafana credentials are generated into
-the untracked `.env` file by `make obs-secrets` (called from `make obs-up`). See
+node-exporter, alert rules), `postgres-exporter` with a PostgreSQL dashboard,
+and Laravel HTTP/queue metrics from the backend `/metrics` endpoint. Logs use
+Loki + Grafana Alloy; the dev overlay sends Laravel, worker and migration logs
+to `stderr`, and application, PostgreSQL and logs dashboards are provisioned as
+code. Grafana credentials are generated into the untracked `.env` file by
+`make obs-secrets` (called from `make obs-up`). See
 [docs/observability.md](docs/observability.md) for architecture, resource
-budget, dashboards, logging pipeline and verification evidence.
+budget, dashboards, alert rules, logging pipeline and verification evidence.
 
 ## Synchronizing application code
 

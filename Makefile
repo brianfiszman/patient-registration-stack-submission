@@ -13,6 +13,7 @@ OBS_RELEASE := obs
 KPS_CHART_VERSION := 96.9.1
 LOKI_CHART_VERSION := 7.7.0
 ALLOY_CHART_VERSION := 1.17.0
+PG_EXPORTER_CHART_VERSION := 8.4.0
 OBS_GRAFANA_PORT ?= 3000
 OBS_PROMETHEUS_PORT ?= 9090
 
@@ -202,8 +203,19 @@ obs-up: obs-check obs-secrets ## Install the observability stack and app dashboa
 			--namespace $(OBS_NAMESPACE) \
 			-f observability/alloy-values.yaml \
 			--wait --timeout 5m; \
+		kubectl create secret generic postgres-exporter-datasource -n $(OBS_NAMESPACE) \
+			--from-literal=DATA_SOURCE_NAME="postgresql://$${DB_USERNAME:-patient_registration}:$${DB_PASSWORD}@patient-registration-postgres.patient-registration.svc.cluster.local:5432/$${DB_DATABASE:-patient_registration}?sslmode=disable" \
+			--dry-run=client -o yaml | kubectl apply -f - >/dev/null; \
+		helm upgrade --install postgres-exporter prometheus-community/prometheus-postgres-exporter \
+			--version $(PG_EXPORTER_CHART_VERSION) \
+			--namespace $(OBS_NAMESPACE) \
+			-f observability/postgres-exporter-values.yaml \
+			--wait --timeout 3m; \
+		kubectl apply -f observability/manifests/alert-rules.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/backend-metrics-servicemonitor.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/loki-datasource-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/logs-dashboard-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/postgres-dashboard-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/app-dashboard-configmap.yaml >/dev/null; \
 		echo ""; \
 		echo "Observability stack is ready."; \
@@ -222,6 +234,7 @@ obs-down: obs-check ## Remove the observability stack (app data is untouched)
 	fi
 	@if helm status alloy -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall alloy -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
 	@if helm status loki -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall loki -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
+	@if helm status postgres-exporter -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall postgres-exporter -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
 	-helm uninstall $(OBS_RELEASE) -n $(OBS_NAMESPACE) --wait --timeout 2m
 	@pkill -f "[k]ubectl port-forward -n $(OBS_NAMESPACE)" 2>/dev/null || true
 	-kubectl delete namespace $(OBS_NAMESPACE) --ignore-not-found --wait

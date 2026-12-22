@@ -1,0 +1,70 @@
+# Prometheus alert rules for the local development stack.
+#
+# Alertmanager is intentionally disabled in dev; these rules are evaluated by
+# Prometheus and visible in the Prometheus UI/API (/alerts, /rules) and in the
+# ALERTS metric series. Every rule is scoped to the patient-registration
+# namespace and carries `release: obs` so the kube-prometheus-stack Prometheus
+# selects it.
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: patient-registration-alerts
+  namespace: observability
+  labels:
+    release: obs
+spec:
+  groups:
+    - name: patient-registration.dev
+      rules:
+        - alert: PatientRegistrationMigrationJobFailed
+          expr: |
+            kube_job_status_failed{namespace="patient-registration", job_name=~"patient-registration-migrate-.*"} > 0
+          for: 30s
+          labels:
+            severity: critical
+          annotations:
+            summary: "Patient Registration migration Job failed"
+            description: "Job {{ $labels.job_name }} has {{ $value }} failed pod(s). Backend and worker updates are gated on this Job."
+
+        - alert: PatientRegistrationDeploymentUnavailable
+          expr: |
+            kube_deployment_status_replicas_available{namespace="patient-registration"}
+              < kube_deployment_spec_replicas{namespace="patient-registration"}
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Patient Registration Deployment {{ $labels.deployment }} is unavailable"
+            description: "Deployment {{ $labels.deployment }} has fewer available replicas than desired."
+
+        - alert: PatientRegistrationPodCrashLooping
+          expr: |
+            kube_pod_container_status_waiting_reason{namespace="patient-registration", reason="CrashLoopBackOff"} > 0
+            or
+            increase(kube_pod_container_status_restarts_total{namespace="patient-registration"}[10m]) > 1
+          for: 1m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Patient Registration pod {{ $labels.pod }} is crash looping"
+            description: "Container {{ $labels.container }} in pod {{ $labels.pod }} is in CrashLoopBackOff or repeated restarts."
+
+        - alert: PatientRegistrationPodRestartingFrequently
+          expr: |
+            increase(kube_pod_container_status_restarts_total{namespace="patient-registration"}[15m]) > 2
+          for: 0m
+          labels:
+            severity: warning
+          annotations:
+            summary: "Patient Registration pod {{ $labels.pod }} is restarting frequently"
+            description: "Container {{ $labels.container }} in pod {{ $labels.pod }} restarted more than twice in 15 minutes."
+
+        - alert: PatientRegistrationPostgresNotReady
+          expr: |
+            kube_pod_status_ready{namespace="patient-registration", pod=~"patient-registration-postgres-.*", condition="true"} == 0
+          for: 1m
+          labels:
+            severity: critical
+          annotations:
+            summary: "Patient Registration PostgreSQL is not ready"
+            description: "Postgres pod {{ $labels.pod }} has not reported Ready=True for more than one minute."

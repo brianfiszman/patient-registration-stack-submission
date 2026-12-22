@@ -1,0 +1,32 @@
+# Development values for prometheus-community/prometheus-postgres-exporter.
+#
+# Chart version is pinned in the Makefile. Credentials come from the
+# postgres-exporter-datasource Secret, created by `make obs-up` from the
+# untracked .env file. The exporter connects to the application Postgres
+# Service across namespaces.
+
+config:
+  datasourceSecret:
+    name: postgres-exporter-datasource
+    key: DATA_SOURCE_NAME
+
+service:
+  type: ClusterIP
+  port: 9187
+  targetPort: 9187
+
+serviceMonitor:
+  enabled: true
+  labels:
+    release: obs
+  interval: 30s
+  telemetryPath: /metrics
+  timeout: 10s
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    cpu: 100m
+    memory: 128Mi

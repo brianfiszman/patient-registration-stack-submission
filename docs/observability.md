@@ -4,10 +4,13 @@ Opt-in observability stack for the local kind development environment. It is
 installed in a dedicated `observability` namespace and does not modify the
 application chart or the `patient-registration` namespace.
 
-Implemented phases:
+Implemented scope:
 
 - **Phase 1 (Metrics)** — Prometheus, Grafana, kube-state-metrics, node-exporter
   and an application dashboard.
+- **Phase 1 P1 additions** — Prometheus alert rules, `postgres-exporter` with a
+  PostgreSQL dashboard, and a Laravel `/metrics` endpoint with HTTP/queue
+  metrics and ServiceMonitor.
 - **Phase 2 (Logs)** — Loki + Grafana Alloy, Laravel stderr logging and a logs
   dashboard.
 - **Phase 3 (Traces)** — planned in the
@@ -19,21 +22,22 @@ Implemented phases:
 | Decision | Value |
 |---|---|
 | Namespace | `observability` |
-| Helm releases | `obs` (kube-prometheus-stack), `loki`, `alloy` |
+| Helm releases | `obs` (kube-prometheus-stack), `loki`, `alloy`, `postgres-exporter` |
 | Metrics chart | `prometheus-community/kube-prometheus-stack` pinned to `96.9.1` |
 | Prometheus | `v3.17.0-distroless`, retention `24h`, scrape/evaluation `30s` |
 | Grafana | `13.4.0` |
 | Logs chart / image | `grafana/loki` chart `7.7.0`, image `grafana/loki:3.6.11` |
 | Log collector chart / image | `grafana/alloy` chart `1.17.0`, image `grafana/alloy:v1.23.0` |
-| Metrics components | Prometheus, Grafana, kube-state-metrics, node-exporter, Prometheus Operator |
-| Metrics scrape targets | kubelet/cAdvisor, kube-state-metrics, node-exporter, Grafana, Prometheus/operator |
+| PostgreSQL exporter chart / image | `prometheus-community/prometheus-postgres-exporter` `8.4.0`, image `quay.io/prometheuscommunity/postgres-exporter:v0.21.1` |
+| Metrics components | Prometheus, Grafana, kube-state-metrics, node-exporter, Prometheus Operator, postgres-exporter |
+| Metrics scrape targets | kubelet/cAdvisor, kube-state-metrics, node-exporter, Grafana, Prometheus/operator, postgres-exporter, Laravel backend `/metrics` |
 | Log source | All pods in `patient-registration` (backend, worker, frontend, postgres, migration Jobs) |
 | Loki mode | `SingleBinary`, filesystem storage on ephemeral `emptyDir`, `48h` retention |
-| Alertmanager | Disabled in dev; alert rules are a later backlog item |
-| Default Prometheus rules | Disabled in dev (`defaultRules.create: false`) |
+| Alerting | Alertmanager disabled in dev; custom Prometheus rules in `observability/manifests/alert-rules.yaml` enabled |
+| Default Prometheus rules | Disabled in dev (`defaultRules.create: false`); project-specific dev rules are loaded instead |
 | Storage | Ephemeral (`emptyDir`); no PVC for Prometheus, Grafana or Loki in dev |
 | Access | `kubectl port-forward` via `make obs-urls`; no Ingress/TLS |
-| Credentials | Grafana admin credentials generated in untracked `.env`, stored in Kubernetes Secret `grafana-admin` |
+| Credentials | Grafana admin credentials and Postgres exporter datasource secret generated in untracked `.env` |
 | Context guard | Refuses to run unless `kubectl config current-context` is `kind-patient-registration` |
 
 ### Resource budget
@@ -48,32 +52,33 @@ Configured resources:
 
 | Component | CPU request/limit | Memory request/limit | Observed memory (dev) |
 |---|---|---|---|
-| Grafana (3 containers incl. sidecars) | 70m / 700m | 192Mi / 640Mi | ~335Mi + ~160Mi sidecars |
-| Prometheus | 100m / 500m | 256Mi / 512Mi | ~74Mi + ~10Mi reloader |
-| Prometheus Operator | 50m / 250m | 128Mi / 256Mi | ~35Mi |
-| kube-state-metrics | 20m / 100m | 64Mi / 256Mi | ~34Mi |
-| node-exporter | 10m / 100m | 24Mi / 64Mi | ~11Mi |
-| Loki (SingleBinary) | 50m / 300m | 128Mi / 384Mi | ~71-100Mi |
-| Grafana Alloy (DaemonSet) | 20m / 150m | 64Mi / 256Mi | ~49Mi |
+| Grafana (3 containers incl. sidecars) | 70m / 700m | 192Mi / 640Mi | ~330Mi + ~165Mi sidecars |
+| Prometheus | 100m / 500m | 256Mi / 512Mi | ~133Mi + ~16Mi reloader |
+| Prometheus Operator | 50m / 250m | 128Mi / 256Mi | ~30Mi |
+| kube-state-metrics | 20m / 100m | 64Mi / 256Mi | ~26Mi |
+| node-exporter | 10m / 100m | 24Mi / 64Mi | ~17Mi |
+| Loki (SingleBinary) | 50m / 300m | 128Mi / 384Mi | ~76Mi |
+| Grafana Alloy (DaemonSet) | 20m / 150m | 64Mi / 256Mi | ~66Mi |
+| postgres-exporter | 10m / 100m | 32Mi / 128Mi | ~10Mi |
 
 Measured total working set in the `observability` namespace with the
-application running: **~775 MiB**, within both the Phase 1 and Phase 1+2
-budgets.
+application running: **~870 MiB**, within the Phase 1+2 <= 1.5 GB budget.
 
 ## Commands
 
 ```bash
-make obs-up       # install/upgrade metrics + logs stack and apply dashboards/datasources
+make obs-up       # install/upgrade metrics + logs + exporter, apply alerts and dashboards
 make obs-status   # show Helm releases, observability pods and services
 make obs-urls     # port-forward Grafana (3000) and Prometheus (9090) in foreground
 make obs-down     # remove observability releases/namespace only; app data untouched
 ```
 
-`make obs-up` is idempotent and can be re-run to reconcile all three Helm
-releases. It calls `make obs-secrets`, which adds `GRAFANA_ADMIN_USER` and a
-generated `GRAFANA_ADMIN_PASSWORD` to the untracked `.env` file if missing,
-then creates the `grafana-admin` Secret in the `observability` namespace.
-Credentials are never committed to Git.
+`make obs-up` is idempotent and can be re-run to reconcile all Helm releases.
+It calls `make obs-secrets`, which adds `GRAFANA_ADMIN_USER` and a generated
+`GRAFANA_ADMIN_PASSWORD` to the untracked `.env` file if missing, then creates
+the `grafana-admin` Secret in the `observability` namespace. It also creates
+the `postgres-exporter-datasource` Secret from the `.env` database credentials;
+no credentials are committed to Git.
 
 Ports can be overridden if needed:
 
@@ -86,6 +91,66 @@ Grafana login:
 - URL: http://localhost:3000
 - User: value of `GRAFANA_ADMIN_USER` in `.env` (default `admin`)
 - Password: value of `GRAFANA_ADMIN_PASSWORD` in `.env`
+
+## Alert rules
+
+`observability/manifests/alert-rules.yaml` defines a `PrometheusRule` labeled
+`release: obs`, selected by the Prometheus Operator. Rules are evaluated by
+Prometheus and visible at http://localhost:9090/alerts and `/api/v1/alerts`
+(Alertmanager is disabled in dev, so no external notifications are sent).
+
+Rules scoped to `patient-registration`:
+
+- `PatientRegistrationMigrationJobFailed` — a `patient-registration-migrate-*`
+  Job has failed pods (30s).
+- `PatientRegistrationDeploymentUnavailable` — available replicas are below
+  desired replicas (1m).
+- `PatientRegistrationPodCrashLooping` — `CrashLoopBackOff` or more than one
+  container restart in 10m (1m).
+- `PatientRegistrationPodRestartingFrequently` — more than two container
+  restarts in 15m.
+- `PatientRegistrationPostgresNotReady` — the Postgres pod is not Ready for
+  more than 1m.
+
+## PostgreSQL exporter and dashboard
+
+- `observability/postgres-exporter-values.yaml` configures
+  `prometheus-community/prometheus-postgres-exporter` with
+  `config.datasourceSecret` pointing at `postgres-exporter-datasource`
+  (`DATA_SOURCE_NAME` built by `make obs-up` from `.env`), and a ServiceMonitor
+  labeled `release: obs`.
+- Exposes `pg_up`, connections by state, `pg_settings_max_connections`,
+  `pg_database_size_bytes`, `pg_wal_size_bytes`, transaction/tuple rates, cache
+  hit stats, locks by mode and deadlocks.
+- Grafana dashboard **Patient Registration - PostgreSQL** (15 panels) is
+  provisioned from `observability/manifests/postgres-dashboard-configmap.yaml`.
+
+## Laravel application metrics
+
+The backend exposes a lightweight Prometheus endpoint at `GET /metrics` (no
+extra Composer dependency):
+
+- `backend/app/Support/MetricsStore.php` — flock-protected JSON store on the
+  shared storage PVC (`storage/framework/metrics/metrics.json`), shared by the
+  backend and queue worker.
+- `backend/app/Http/Middleware/CollectHttpMetrics.php` — records
+  `laravel_http_requests_total{method,route,status}` and
+  `laravel_http_request_duration_seconds_{sum,count}` using the route template
+  URI (not raw URLs or patient data). Health/probe paths (`/metrics`, `/up`,
+  `/health`) are excluded and unmatched routes use `route="unmatched"`.
+- `backend/app/Http/Controllers/MetricsController.php` — renders Prometheus text
+  format (HTTP metrics, queue counters, current queue depth from `jobs` and
+  failed job count from `failed_jobs`).
+- `backend/app/Providers/AppServiceProvider.php` — listens to `JobProcessed` /
+  `JobFailed` to increment `laravel_queue_jobs_processed_total` /
+  `laravel_queue_jobs_failed_total`.
+- `observability/manifests/backend-metrics-servicemonitor.yaml` — ServiceMonitor
+  scraping `patient-registration-backend` port `http` at path `/metrics` every
+  30s, labeled `release: obs`.
+
+Note: these are application-subtree changes in `backend/`. Per the repository
+workflow they should also be mirrored upstream in the standalone backend
+repository and synced back with `make sync-backend`.
 
 ## Application logging (Phase 2)
 
@@ -118,17 +183,28 @@ Grafana login:
 
 ## Dashboards provisioned as code
 
-Both dashboards are ConfigMaps labeled `grafana_dashboard: "1"`; the Grafana
+All dashboards are ConfigMaps labeled `grafana_dashboard: "1"`; the Grafana
 dashboard sidecar searches all namespaces (`searchNamespace: ALL`) and reloads
 them automatically (allow 10-20 seconds after `make obs-up`).
 
-### `Patient Registration - Stack Overview` (15 panels)
+### `Patient Registration - Stack Overview` (23 panels)
 
 - Stat panels: Pods Ready, Pod Restarts (24h), Deployments Available, Desired
-  Replicas, Migration Job Succeeded, Migration Job Failed.
-- CPU Usage by Pod, Memory Working Set by Pod, Pod Restarts Over Time, Pod Ready
-  Status, Deployment Replicas, Migration Job Status, Migration Job Duration,
-  PVCs Bound, PVC Requested Storage.
+  Replicas, Migration Job Succeeded, Migration Job Failed, PVCs Bound, PVC
+  Requested Storage.
+- Infrastructure panels: CPU Usage by Pod, Memory Working Set by Pod, Pod
+  Restarts Over Time, Pod Ready Status, Deployment Replicas, Migration Job
+  Status, Migration Job Duration.
+- Laravel panels: HTTP 5xx (5m), HTTP Requests (5m), Queue Depth, Jobs
+  Processed (5m), HTTP Requests by Route, Average HTTP Request Duration by
+  Route, Queue Depth and Failed Jobs, Queue Job Throughput.
+
+### `Patient Registration - PostgreSQL` (15 panels)
+
+- Stat panels: Postgres Up, Active Connections, Idle Connections, Max
+  Connections, Database Size, WAL Size, Cache Hit Ratio, Deadlocks, Rollbacks.
+- Time series: Connections by State, Transactions per Second, Tuples per
+  Second, Locks by Mode, Block Cache Activity, Database Size Over Time.
 
 ### `Patient Registration - Logs` (9 panels)
 
@@ -141,44 +217,64 @@ them automatically (allow 10-20 seconds after `make obs-up`).
 
 Verified against the local kind cluster `patient-registration`:
 
-- **Phase 1 metrics**: all observability pods Ready; Prometheus targets 9/9 UP;
-  Grafana health ok; Prometheus datasource and 15-panel app dashboard loaded;
-  live queries returned `pods_ready=4`, `restarts_24h=0`,
-  `deployments_available=4`, `desired_replicas=4`, `migration_succeeded=1`,
-  `migration_failed=0`, job duration 3s, CPU/memory per pod:
-  backend/worker/frontend/postgres and `PVCs Bound=2` / requested 2 GiB.
+- **Phase 1 metrics**: all observability pods Ready; Prometheus targets **11/11
+  UP** (including postgres-exporter and Laravel backend `/metrics`); Grafana
+  health ok; Prometheus datasource and app dashboard loaded; live queries
+  returned `pods_ready=4`, `restarts_24h=0`, `deployments_available=4`,
+  `desired_replicas=4`, `migration_succeeded=1`, `migration_failed=0`, job
+  duration 3s, CPU/memory per pod and `PVCs Bound=2` / requested 2 GiB.
 - **stderr logging**: triggered an HTTP route that calls `Log::error` (test
   route reverted afterwards); `kubectl logs` for the backend showed
   `local.ERROR: obs-log-test-http`. A `POST /api/patients` request queued the
-  confirmation mail; worker `kubectl logs` showed the full email body and
-  queue completion; queue drained (`jobs=0`, `failed=0`).
-- **Loki + Alloy**: all pods Ready (`alloy` 1/1, `loki-0` 1/1); Alloy tailers
-  opened streams for backend, worker, frontend, postgres, storage-link init and
-  migration Job containers; Loki labels include `namespace=patient-registration`;
-  LogQL queries returned backend, worker, postgres and migration logs including
-  the worker mail log (`carla.logs@gmail.com` / `diego.logs@gmail.com`) and the
-  backend error log; a metric query `sum(count_over_time(...[5m]))` returned
-  live counts.
+  confirmation mail; worker `kubectl logs` showed the full email body and queue
+  completion; queue drained (`jobs=0`, `failed=0`).
+- **Loki + Alloy**: all pods Ready; Alloy tailers opened streams for backend,
+  worker, frontend, postgres, storage-link init and migration Job containers;
+  Loki labels include `namespace=patient-registration`; LogQL queries returned
+  backend, worker, postgres and migration logs including worker mail logs and
+  the backend error log; a metric query `sum(count_over_time(...[5m]))`
+  returned live counts.
 - **Grafana as code**: datasources `Prometheus` (`uid: prometheus`) and `Loki`
-  (`uid: loki`) provisioned automatically; both dashboards loaded through the
-  API with 15 and 9 panels; Loki datasource proxy queries succeeded.
-- **Lifecycle**: `make obs-up` re-run reconciled the releases idempotently;
+  (`uid: loki`) provisioned automatically; dashboards loaded through the API
+  with 23, 15 and 9 panels; Loki datasource proxy queries succeeded.
+- **Alert rules**: all 5 rules loaded with `health=ok`. A temporary failed Job
+  named `patient-registration-migrate-failtest` triggered
+  `PatientRegistrationMigrationJobFailed` firing; a temporary broken Deployment
+  `alert-test` fired `PatientRegistrationDeploymentUnavailable`,
+  `PatientRegistrationPodRestartingFrequently` and
+  `PatientRegistrationPodCrashLooping`; test resources were removed afterwards.
+- **PostgreSQL exporter**: `pg_up=1`, active/idle connections, max connections
+  100, database size ~8 MB, WAL size 32 MiB, cache hit ratio ~0.99, and
+  transaction/tuple/lock/deadlock series were present in Prometheus.
+- **Laravel `/metrics`**: after two `GET /api/patients` (200), one unmatched
+  404 and one `POST /api/patients` (201), the endpoint reported
+  `laravel_http_requests_total{method="GET",route="api/patients",status="200"} 2`,
+  the 404 and 201 series, duration sum/count series, and
+  `laravel_queue_jobs_processed_total{connection="database",queue="default"} 1`
+  after the worker processed the confirmation mail; Prometheus scraped those
+  series through the backend ServiceMonitor. Backend tests passed (13 tests,
+  50 assertions) and Pint checks passed on changed files.
+- **Lifecycle**: `make obs-up` re-run reconciled releases idempotently;
   `make obs-down` removed the observability namespace (~7s) while application
   Deployments, PVCs, migration Job and app endpoints stayed intact; a fresh
-  `make obs-up` recreated all metrics/logs resources, datasources and
-  dashboards automatically.
-- **Resource budget**: observed ~775 MiB working set for the observability
+  `make obs-up` recreated all resources, datasources and dashboards.
+- **Resource budget**: observed ~870 MiB working set for the observability
   namespace with the application running.
 
 ## Known limitations
 
 - Prometheus, Grafana and Loki are ephemeral: `make obs-down` / `make obs-up`
   starts with empty TSDB and Loki storage; Loki retention is 48h.
-- Alertmanager and alert rules are intentionally disabled until the alerting
-  backlog item.
+- Alertmanager and external notifications are disabled in dev; alerts are
+  evaluated in Prometheus only. The temporary test resources used to validate
+  alerts were removed, though `increase()`-based pod alerts can remain active
+  for their 10-15 minute window.
 - Traces (OpenTelemetry + Tempo/Jaeger) are Phase 3 and not installed yet.
 - Container logs are collected as lines; multi-line PHP stack traces can appear
   as separate log entries unless a Loki multiline stage is added later.
+- Laravel metrics use a dev-only file-backed store on the shared PVC,
+  `/metrics` is unauthenticated in dev, and counters reset if that storage is
+  wiped. Backend subtree changes need to be mirrored upstream.
 - kubelet volume usage metrics are unavailable in local kind; the PVC panels use
   kube-state-metrics bound status and requested capacity instead.
 - The stack runs on the single-node kind cluster only; there is no HA,
