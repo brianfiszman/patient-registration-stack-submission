@@ -7,6 +7,7 @@ namespace App\Actions\Patients;
 use App\Mail\PatientConfirmation;
 use App\Models\Patient;
 use Illuminate\Http\UploadedFile;
+use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Facades\Mail;
 use Illuminate\Support\Facades\Storage;
 use RuntimeException;
@@ -35,6 +36,10 @@ final class RegisterPatient
 
             throw $exception;
         }
+
+        Log::info('patient.registered', [
+            'patient_id' => (int) $patient->getKey(),
+        ]);
 
         Mail::to($patient->email)->queue(new PatientConfirmation($patient));
 

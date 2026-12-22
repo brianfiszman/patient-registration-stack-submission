@@ -169,18 +169,51 @@ repository and synced back with `make sync-backend`.
 
 ## Application logging (Phase 2)
 
+- `backend/config/logging.php` configures the `stderr` channel with Monolog's
+  `JsonFormatter` (`includeStacktraces: true`, `ignoreEmptyContextAndExtra:
+  true`): every record is emitted as one JSON line to `php://stderr`, and
+  exception stack traces are embedded inline (array of `file:line` entries) in
+  the same line. `LOG_STDERR_FORMATTER` can override the formatter class.
+  Laravel's `ContextLogProcessor` merges Laravel Context into the JSON
+  `extra` object, so `trace_id` / `span_id` / `request_id` appear on each
+  record when present.
 - `charts/patient-registration/values.yaml` defaults Laravel to
   `LOG_CHANNEL=stack`, `LOG_STACK=single`.
 - `charts/patient-registration/values-dev.yaml` overrides `app.logChannel` to
-  `stderr`, so backend, queue worker and migration Job write Laravel logs to
-  the container stderr stream (visible with `kubectl logs` and collected by
-  Alloy).
+  `stderr`, so backend, queue worker and migration Job write structured JSON
+  logs to container stderr (visible with `kubectl logs` and collected by
+  Alloy). The root `compose.yaml` uses `LOG_CHANNEL=${LOG_CHANNEL:-stderr}` and
+  `backend/.env.example` defaults to `stderr` for standalone Compose.
+- `App\Http\Middleware\LogHttpRequests` is appended after `CollectHttpMetrics`
+  (with `TraceRequests` kept outermost) and emits one `http.request` INFO log per
+  non-probe request, including rendered 4xx/5xx errors: `request_id`, `method`,
+  `path` without query string, `route` template, `status`, `duration_ms` and
+  `trace_id`. It accepts a safe `X-Request-Id`
+  (`[A-Za-z0-9][A-Za-z0-9._:-]{0,127}`) or generates a 32-hex id, stores it in
+  Context and sets the response `X-Request-Id` header. `/up`, `/health` and
+  `/metrics` are excluded from access logs; no bodies or PII are logged.
+- Queue lifecycle logs from `AppServiceProvider` emit `queue.job.processing` /
+  `queue.job.processed` (INFO) and `queue.job.failed` (ERROR), with `job`,
+  `queue`, `attempt`, `duration_ms`, `status`, `request_id`, `trace_id`.
+  Failures add the exception class and safe `file:line` `exception_trace`
+  frames only (never the exception message/args). Context propagates to worker
+  jobs through Laravel's `illuminate:log:context` queue payload; no payload/PII
+  is logged.
+- `RegisterPatient` emits the domain event `patient.registered` with only
+  `patient_id` (no name, email, phone or document path).
+- Accepted non-JSON console lines: `artisan serve` still prints its own plain
+  request lines for `/up`/`/metrics`/`/health` probes and startup, and
+  `queue:work` prints plain `RUNNING`/`DONE` job lines. Middleware cannot
+  suppress those built-in lines, so only non-probe requests produce structured
+  `http.request` access logs; all application/queue lifecycle records are
+  single-line JSON.
+- Laravel's dev `log` mail driver (`MAIL_MAILER=log`) still emits the full
+  confirmation email (including patient PII) into worker logs; this is
+  development-only and separate from the structured application logs.
 - Backend and worker pod templates carry a `checksum/config` annotation of the
   ConfigMap, so changing logging/config values triggers a rollout automatically.
-- Laravel's `log` mail driver now emits the confirmation email into the worker
-  container logs, where it is also searchable in Loki.
 - In development the file `storage/logs/laravel.log` is no longer the active
-  log destination.
+  log destination for kind/root Compose.
 
 ### Log pipeline
 
@@ -455,7 +488,7 @@ curl -s 'http://localhost:3200/api/search?q=%7Bresource.service.name%3D%22patien
 | Prometheus target down | Check the ServiceMonitor has `release: obs`, the Service/port name matches (`http` for backend, `metrics` for collector), and the endpoint responds: `kubectl exec`/port-forward to `/metrics`; inspect Prometheus target page. Right after `make obs-up`, a target or rule showing `unknown` for ~1 minute is expected while Prometheus reloads its config; wait ~60-90s before investigating. |
 | No traces in Tempo | Confirm `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` in `patient-registration-config`; check backend/worker logs; `kubectl logs -n observability deploy/otel-collector`; test `curl -s http://localhost:3200/ready`; generate a request (`/api/patients`) and search Tempo again. |
 | Grafana Drilldown Traces "No data" / Tempo returns "empty ring" for TraceQL metrics | Confirm `tempo.metricsGenerator.enabled: true` with the `local-blocks` processor in `observability/tempo-values.yaml`, check `kubectl logs -n observability tempo-0` has no `metrics-generator is not configured` or `empty ring`, and test `/api/metrics/query_range` with a `rate()` TraceQL query on port 3200 after generating a request (~20-30s). Simple trace search does not use the metrics generator. |
-| No logs in Loki | Confirm `LOG_CHANNEL=stderr` in the ConfigMap, `kubectl logs` shows app logs, Alloy is Running and tailing: `kubectl logs -n observability ds/alloy`; verify `namespace="patient-registration"` in LogQL. |
+| No logs in Loki | Confirm `LOG_CHANNEL=stderr` in the ConfigMap, `kubectl logs` shows single-line JSON app logs, Alloy is Running and tailing: `kubectl logs -n observability ds/alloy`; verify `namespace="patient-registration"` in LogQL and parse with `\| json` (e.g. `\| json \| message="http.request"` or `request_id` / `trace_id` fields). |
 | Test alert stuck firing | Delete temporary resources; `increase()`-based pod alerts stay active until their 10-15 minute window expires; re-check `/api/v1/alerts`. |
 | Queue jobs stuck / failed | `kubectl logs -n patient-registration deploy/patient-registration-worker`; `kubectl exec -n patient-registration deploy/patient-registration-backend -- php artisan queue:retry all`; inspect `laravel_queue_depth` / `laravel_queue_failed_jobs` on `/metrics`. |
 
@@ -474,6 +507,19 @@ Verified against the local kind cluster `patient-registration`:
   `local.ERROR: obs-log-test-http`. A `POST /api/patients` request queued the
   confirmation mail; worker `kubectl logs` showed the full email body and queue
   completion; queue drained (`jobs=0`, `failed=0`).
+- **Structured JSON logging**: `stderr` uses Monolog `JsonFormatter`;
+  backend tests passed (23 tests, 147 assertions, including 10 logging tests)
+  and Pint passed (42 files), with `OTEL_ENABLED=true` and `false`. Live kind validation: `GET /api/patients` with
+  `X-Request-Id: live-req-001` returned that header and one JSON `http.request`
+  line with `request_id`, `method`, `path=/api/patients` (query stripped),
+  `route=api/patients`, `status=200`, `duration_ms` and `trace_id`; `/up`
+  produced no access log line. `POST /api/patients` emitted
+  `patient.registered` with only `patient_id` and the worker emitted
+  `queue.job.processing` / `queue.job.processed`
+  (`job=App\Mail\PatientConfirmation`, `queue=default`, `attempt=1`,
+  `duration_ms`, `status`) inheriting `request_id` and `trace_id` through
+  Context; worker logs still include the full dev confirmation email from
+  `MAIL_MAILER=log`.
 - **Loki + Alloy**: all pods Ready; Alloy tailers opened streams for backend,
   worker, frontend, postgres, storage-link init and migration Job containers;
   Loki labels include `namespace=patient-registration`; LogQL queries returned

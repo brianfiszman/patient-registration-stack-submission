@@ -11,6 +11,12 @@ abstract class TestCase extends BaseTestCase
 {
     protected function setUp(): void
     {
+        // Tests inject deterministic trace context; never let the ambient
+        // environment enable the tracer while the application boots.
+        $_ENV['OTEL_ENABLED'] = 'false';
+        $_SERVER['OTEL_ENABLED'] = 'false';
+        putenv('OTEL_ENABLED=false');
+
         parent::setUp();
 
         Http::preventStrayRequests();

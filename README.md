@@ -44,8 +44,9 @@ Services:
 | Backend API | http://localhost:8000 |
 | PostgreSQL | localhost:5434 |
 
-Confirmation emails use Laravel's `log` mail driver and are written to
-`backend/storage/logs/laravel.log` by the worker.
+Confirmation emails use Laravel's `log` mail driver; in the stack (Compose and
+kind) logs go to container stderr as single-line JSON, so the full development
+confirmation email appears in the worker logs.
 
 ## Commands
 
@@ -116,12 +117,13 @@ make obs-down       # remove observability resources (app data untouched)
 Metrics use kube-prometheus-stack (Prometheus, Grafana, kube-state-metrics,
 node-exporter, alert rules), `postgres-exporter` with a PostgreSQL dashboard,
 and Laravel HTTP/queue metrics from the backend `/metrics` endpoint. Logs use
-Loki + Grafana Alloy; the dev overlay sends Laravel, worker and migration logs
-to `stderr`. Traces use an OpenTelemetry Collector + Tempo, with Laravel
-backend/queue-worker OTLP spans and Loki↔Tempo correlation. Application,
-PostgreSQL, logs and traces dashboards are provisioned as code. Grafana
-credentials are generated into the untracked `.env` file by `make obs-secrets`
-(called from `make obs-up`). See
+Loki + Grafana Alloy; the dev overlay and root Compose send Laravel, worker and
+migration logs to `stderr` as single-line JSON, including structured HTTP access
+logs (`http.request`) and queue job lifecycle logs (`queue.job.*`). Traces use
+an OpenTelemetry Collector + Tempo, with Laravel backend/queue-worker OTLP
+spans and Loki↔Tempo correlation. Application, PostgreSQL, logs and traces
+dashboards are provisioned as code. Grafana credentials are generated into the
+untracked `.env` file by `make obs-secrets` (called from `make obs-up`). See
 [docs/observability.md](docs/observability.md) for architecture, resource
 budget, dashboards, alert rules, logging/tracing pipelines and verification
 evidence, and [docs/promql-queries.md](docs/promql-queries.md) for the prebuilt
