@@ -145,3 +145,13 @@ the current upstream commit.
 
 Each subtree keeps its own README, tests, Dockerfile, and project skill. The
 root Compose file is the source of truth for running the complete stack.
+
+## Agent guidance and project memory
+
+Agent entry points live in `AGENTS.md` (root) and `observability/AGENTS.md`,
+with reusable playbooks under `.opencode/skills/` (`patient-registration-stack`,
+`observability-stack`, `observability-dashboards`,
+`observability-verification`). Durable state, decisions, incidents and known
+issues are kept in `docs/agent-context.md`. Follow-ups are tracked in GitHub
+Project **Patient Registration: Stack Backlog**:
+https://github.com/users/brianfiszman/projects/9.
