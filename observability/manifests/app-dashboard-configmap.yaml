@@ -919,7 +919,7 @@ data:
                 "type": "prometheus",
                 "uid": "prometheus"
               },
-              "expr": "sum(increase(laravel_http_requests_total{status=~\"5..\"}[5m]))",
+              "expr": "sum(increase(laravel_http_requests_total{status=~\"5..\"}[5m])) or vector(0)",
               "instant": true,
               "range": false
             }

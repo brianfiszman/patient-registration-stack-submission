@@ -56,20 +56,20 @@ Configured resources:
 
 | Component | CPU request/limit | Memory request/limit | Observed memory (dev) |
 |---|---|---|---|
-| Grafana (3 containers incl. sidecars) | 70m / 700m | 192Mi / 640Mi | ~330Mi + ~165Mi sidecars |
-| Prometheus | 100m / 500m | 256Mi / 512Mi | ~133Mi + ~16Mi reloader |
-| Prometheus Operator | 50m / 250m | 128Mi / 256Mi | ~30Mi |
-| kube-state-metrics | 20m / 100m | 64Mi / 256Mi | ~26Mi |
-| node-exporter | 10m / 100m | 24Mi / 64Mi | ~17Mi |
-| Loki (SingleBinary) | 50m / 300m | 128Mi / 384Mi | ~63Mi |
-| Grafana Alloy (DaemonSet) | 20m / 150m | 64Mi / 256Mi | ~59Mi |
-| postgres-exporter | 10m / 100m | 32Mi / 128Mi | ~11Mi |
-| Tempo (single binary) | 50m / 300m | 128Mi / 384Mi | ~89Mi |
-| OTel Collector | 50m / 300m | 64Mi / 256Mi | ~46Mi |
+| Grafana (3 containers incl. sidecars) | 70m / 700m | 192Mi / 640Mi | ~277Mi + ~157Mi sidecars |
+| Prometheus | 100m / 500m | 256Mi / 512Mi | ~142Mi + ~9Mi reloader |
+| Prometheus Operator | 50m / 250m | 128Mi / 256Mi | ~27Mi |
+| kube-state-metrics | 20m / 100m | 64Mi / 256Mi | ~28Mi |
+| node-exporter | 10m / 100m | 24Mi / 64Mi | ~15Mi |
+| Loki (SingleBinary) | 50m / 300m | 128Mi / 384Mi | ~52Mi |
+| Grafana Alloy (DaemonSet) | 20m / 150m | 64Mi / 256Mi | ~63Mi |
+| postgres-exporter | 10m / 100m | 32Mi / 128Mi | ~9Mi |
+| Tempo (single binary) | 50m / 300m | 128Mi / 384Mi | ~70Mi |
+| OTel Collector | 50m / 300m | 64Mi / 256Mi | ~70Mi |
 
 Measured total working set in the `observability` namespace with the
-application running: **~1.0 GiB** (~870 MiB metrics+logs plus ~135 MiB
-traces), within the Phase 1+2+3 <= 2 GB budget.
+application running: **~0.9-1.0 GiB** (~918 MiB observed on the clean
+checkout), within the Phase 1+2+3 <= 2 GB budget.
 
 ## Commands
 
@@ -85,7 +85,11 @@ It calls `make obs-secrets`, which adds `GRAFANA_ADMIN_USER` and a generated
 `GRAFANA_ADMIN_PASSWORD` to the untracked `.env` file if missing, then creates
 the `grafana-admin` Secret in the `observability` namespace. It also creates
 the `postgres-exporter-datasource` Secret from the `.env` database credentials;
-no credentials are committed to Git.
+no credentials are committed to Git. ServiceMonitors, PrometheusRules and
+dashboards are applied at the end of `make obs-up`, so allow ~60-90 seconds
+(about 1-2 minutes) after it returns for Prometheus to discover the
+backend/OTel targets, load the rules and complete the first evaluation (early
+health checks may briefly show those targets/rules as `unknown`).
 
 Ports can be overridden if needed:
 
@@ -259,7 +263,9 @@ repository and synced back with `make sync-backend`.
 
 All dashboards are ConfigMaps labeled `grafana_dashboard: "1"`; the Grafana
 dashboard sidecar searches all namespaces (`searchNamespace: ALL`) and reloads
-them automatically (allow 10-20 seconds after `make obs-up`).
+them automatically. On re-runs they appear within 10-20 seconds; on a cold
+start allow ~1-2 minutes while Grafana installs bundled plugins and provisions
+files sequentially.
 
 ### `Patient Registration - Stack Overview` (23 panels)
 
@@ -294,6 +300,111 @@ them automatically (allow 10-20 seconds after `make obs-up`).
 - Time series: Collector Span Rate, Collector Processor Batch Size.
 - Tempo TraceQL tables: Recent Traces, Backend HTTP Spans, Queue Job Spans
   (click a trace id to open the waterfall view in Explore).
+
+## Runbook
+
+### Clean checkout
+
+Prerequisites: Docker, `kind`, `kubectl`, `helm`, `tilt`, `make` and `curl`.
+
+```bash
+git clone https://github.com/brianfiszman/patient-registration-stack-submission.git
+cd patient-registration-stack
+make dev-up        # creates kind cluster + .env, builds images, runs migrations, starts Tilt (foreground)
+```
+
+In a second terminal:
+
+```bash
+make obs-up        # installs/upgrades the observability stack and applies alerts/dashboards
+make obs-urls      # port-forward Grafana (3000), Prometheus (9090) and Tempo (3200)
+```
+
+In a third terminal:
+
+```bash
+curl -sf http://localhost:8000/up
+curl -s  http://localhost:8000/api/patients
+curl -s  http://localhost:8000/metrics | grep -E '^laravel_' | head
+```
+
+`make dev-up` creates the untracked `.env` from `.env.example` if missing,
+generates `APP_KEY`, and requires `DB_PASSWORD` (`secret` in `.env.example`).
+`make obs-up` generates `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD` if
+missing and builds the `postgres-exporter-datasource` Secret from `.env`.
+Never commit `.env`; rotate `GRAFANA_ADMIN_PASSWORD` there and re-run
+`make obs-up` if needed.
+
+### Health checks
+
+```bash
+make dev-status                         # app pods, services, PVCs
+make obs-status                         # observability Helm release, pods, services
+kubectl get pods -n observability       # all observability pods Running/Ready
+
+# Prometheus
+curl -s http://localhost:9090/api/v1/targets | jq -r '.data.activeTargets[] | "\(.health)\t\(.labels.job)"'
+curl -s http://localhost:9090/api/v1/rules   | jq -r '.data.groups[].rules[] | "\(.name)\t\(.state)\t\(.health)"'
+curl -s http://localhost:9090/api/v1/alerts  | jq -r '.data.alerts[] | "\(.state)\t\(.labels.alertname)"'
+
+# Grafana API (credentials from .env)
+set -a; . ./.env; set +a
+curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/health
+curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/datasources \
+  | jq -r '.[] | "\(.name)\t\(.type)\t\(.uid)"'
+curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" http://localhost:3000/api/dashboards/uid/patient-registration-overview \
+  | jq -r '.dashboard.title, (.dashboard.panels | length)'
+
+# Tempo (after generating a trace)
+curl -s 'http://localhost:3200/api/search?limit=5' | jq -r '.traces[] | "\(.traceID)\t\(.rootServiceName)\t\(.rootTraceName)"'
+
+# Loki (through Grafana proxy or Explore)
+curl -s -u "admin:$GRAFANA_ADMIN_PASSWORD" -G \
+  'http://localhost:3000/api/datasources/proxy/uid/loki/loki/api/v1/query_range' \
+  --data-urlencode 'query={namespace="patient-registration"} |= "trace_id"' --data-urlencode 'limit=5'
+
+# Memory working set of the observability namespace (Prometheus)
+curl -s -G http://localhost:9090/api/v1/query \
+  --data-urlencode 'query=sum(container_memory_working_set_bytes{namespace="observability", container!="", container!="POD"}) / 1024 / 1024'
+```
+
+### Common tasks
+
+```bash
+make dev-down            # stop app workloads; PVCs and data preserved
+make dev-destroy         # delete app namespace and persistent data
+make obs-down            # remove observability namespace only
+make obs-up              # reconcile/upgrade observability stack (idempotent)
+make obs-urls OBS_GRAFANA_PORT=3001 OBS_PROMETHEUS_PORT=9091 OBS_TEMPO_PORT=3201
+make dev-logs SERVICE=worker
+make dev-restart SERVICE=backend
+make dev-migrate
+```
+
+Generate a request/job trace and inspect it:
+
+```bash
+curl -s -o /dev/null -w '%{http_code}\n' http://localhost:8000/api/patients
+# then open Grafana -> Explore -> Tempo, or:
+curl -s 'http://localhost:3200/api/search?q=%7Bresource.service.name%3D%22patient-registration-backend%22%7D' | jq
+```
+
+### Troubleshooting
+
+| Symptom | What to check / do |
+|---|---|
+| `Refusing to manage observability on context ...` or Tilt context guard | Run `kubectl config current-context`; expected `kind-patient-registration`. Create/select it with `make dev-cluster`. |
+| `make dev-up` fails with missing `APP_KEY` or `DB_PASSWORD` | Run `make dev-secrets`; inspect `.env` (untracked) and ensure `DB_PASSWORD` is set (`secret` in `.env.example`). |
+| `.env` has no Grafana password | Run `make obs-secrets` or `make obs-up`; it appends `GRAFANA_ADMIN_PASSWORD` if missing. |
+| Port already in use (`3000`/`9090`/`3200`/`8000`) | Stop old port-forwards (`pkill -f "kubectl port-forward -n observability"`) or override with `OBS_*_PORT=...`; use `make obs-urls OBS_GRAFANA_PORT=3001 OBS_PROMETHEUS_PORT=9091 OBS_TEMPO_PORT=3201`. |
+| `make obs-up` fails or namespace hangs terminating | Run `make obs-down`, which deletes the Prometheus CR before the operator and removes the namespace; if it still hangs inspect `kubectl get ns observability -o yaml` for stuck finalizers. |
+| Grafana provisioning (`database: failing`, 404 dashboards, sidecar timeout errors on cold start) | The chart's sidecars call the admin provisioning API; on a cold start Grafana installs plugins and writes SQLite while each reload can take longer than the 10s default timeout, cancelling provisioning mid-transaction. `observability/kube-prometheus-stack-values.yaml` sets `REQ_TIMEOUT=120`, distinct `HEALTH_PORT`s (`8084`/`8082`) and Grafana requests `70m`/`192Mi`, limits `700m`/`640Mi`. Re-run `make obs-up`, wait 1-2 minutes and verify `kubectl logs -n observability deploy/obs-grafana -c grafana` / sidecar logs show `200 OK`. If Grafana was already wedged before the fix, delete the Grafana pod once to restart with the corrected values. |
+| Dashboard/datasource missing in Grafana | Wait 10-20s on re-runs or ~1-2 minutes on cold start for the sidecars; confirm the ConfigMap has label `grafana_dashboard: "1"` or `grafana_datasource: "1"` and inspect `kubectl logs -n observability deploy/obs-grafana -c grafana-sc-dashboard` / `grafana-sc-datasources`. |
+| Prometheus target down | Check the ServiceMonitor has `release: obs`, the Service/port name matches (`http` for backend, `metrics` for collector), and the endpoint responds: `kubectl exec`/port-forward to `/metrics`; inspect Prometheus target page. Right after `make obs-up`, a target or rule showing `unknown` for ~1 minute is expected while Prometheus reloads its config; wait ~60-90s before investigating. |
+| No traces in Tempo | Confirm `OTEL_ENABLED=true` and `OTEL_EXPORTER_OTLP_ENDPOINT` in `patient-registration-config`; check backend/worker logs; `kubectl logs -n observability deploy/otel-collector`; test `curl -s http://localhost:3200/ready`; generate a request (`/api/patients`) and search Tempo again. |
+| No logs in Loki | Confirm `LOG_CHANNEL=stderr` in the ConfigMap, `kubectl logs` shows app logs, Alloy is Running and tailing: `kubectl logs -n observability ds/alloy`; verify `namespace="patient-registration"` in LogQL. |
+| Test alert stuck firing | Delete temporary resources; `increase()`-based pod alerts stay active until their 10-15 minute window expires; re-check `/api/v1/alerts`. |
+| Queue jobs stuck / failed | `kubectl logs -n patient-registration deploy/patient-registration-worker`; `kubectl exec -n patient-registration deploy/patient-registration-backend -- php artisan queue:retry all`; inspect `laravel_queue_depth` / `laravel_queue_failed_jobs` on `/metrics`. |
 
 ## Verification performed
 
@@ -341,6 +452,24 @@ Verified against the local kind cluster `patient-registration`:
   `make obs-down` removed the observability namespace (~7s) while application
   Deployments, PVCs, migration Job and app endpoints stayed intact; a fresh
   `make obs-up` recreated all resources, datasources and dashboards.
+- **Clean-checkout verification**: cloned the pushed repository to a fresh
+  directory, deleted the previous kind cluster and created everything from the
+  clone. `make dev-up` created the cluster/`.env`, built images, ran migrations
+  in order and brought up postgres, backend, worker and frontend (~80s);
+  `curl /up` returned 200. A first `make obs-up` served Prometheus/Loki/Tempo
+  correctly but exposed a Grafana cold-start provisioning bug
+  (`database: failing`, SQLite lock contention, sidecar reload timeouts and
+  missing dashboards). After setting `REQ_TIMEOUT=120` and distinct sidecar
+  health ports and raising Grafana resources (`5ead169`), `make obs-down` +
+  fresh `make obs-up` succeeded cleanly: Grafana 3/3 Running with 0 restarts,
+  health `database: ok`, 3 datasources and all 4 dashboards loaded (23/9/15/9
+  panels); Prometheus settled at 13/13 targets UP and 5 rules `health=ok`,
+  alert count 0, `pg_up=1`, Laravel and OTel Collector series scraped; Tempo
+  returned traces and Loki returned worker logs with `trace_id`; total
+  observability working set was ~918 MiB. On this cold start Prometheus
+  targets/rules took ~60-90s to appear/evaluate and Grafana dashboards ~2-2.5
+  minutes to finish provisioning (bundled plugin installs + sequential file
+  provisioning), while re-runs are fast.
 - **Traces**:
   - `GET /api/patients` produced a Tempo trace with a
     `patient-registration-backend` SERVER span `GET /api/patients`
@@ -371,15 +500,16 @@ Verified against the local kind cluster `patient-registration`:
     accepted/exported span rates and batch size).
   - Backend tests passed (13 tests, 50 assertions) and Pint checks passed on
     changed files after Phase 3.
-- **Resource budget**: observed ~1.0 GiB working set for the observability
-  namespace with the application running, within the 2 GB budget including
-  traces.
+- **Resource budget**: observed ~918 MiB working set for the observability
+  namespace on the clean checkout, within the 2 GB budget including traces.
 
 ## Known limitations
 
 - Prometheus, Grafana, Loki and Tempo are ephemeral: `make obs-down` /
   `make obs-up` starts with empty TSDB, log and trace storage; Loki retention
-  is 48h and Tempo retention is 24h.
+  is 48h and Tempo retention is 24h. Grafana's SQLite database and downloaded
+  plugins are also ephemeral, so a fresh install takes ~1-2 minutes to install
+  bundled plugins and provision dashboards.
 - Alertmanager and external notifications are disabled in dev; alerts are
   evaluated in Prometheus only. The temporary test resources used to validate
   alerts were removed, though `increase()`-based pod alerts can remain active
