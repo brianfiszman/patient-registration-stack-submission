@@ -23,6 +23,16 @@ app:
   # Laravel application key. Supplied by the orchestration layer.
   key: ""
 
+telemetry:
+  # Opt-in OpenTelemetry tracing (OTLP/HTTP). Disabled by default; the dev
+  # overlay points it at the OTel Collector in the observability namespace.
+  enabled: false
+  endpoint: ""
+  serviceName: patient-registration-backend
+  workerServiceName: patient-registration-worker
+  sampleRatio: "1.0"
+  timeoutMs: 300
+
 backend:
   image:
     repository: patient-registration-backend

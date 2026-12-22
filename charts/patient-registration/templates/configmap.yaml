@@ -22,6 +22,12 @@ data:
   LOG_STACK: {{ .Values.app.logStack | quote }}
   LOG_LEVEL: debug
 
+  OTEL_ENABLED: {{ .Values.telemetry.enabled | quote }}
+  OTEL_EXPORTER_OTLP_ENDPOINT: {{ .Values.telemetry.endpoint | quote }}
+  OTEL_SERVICE_NAME: {{ .Values.telemetry.serviceName | quote }}
+  OTEL_TRACES_SAMPLE_RATIO: {{ .Values.telemetry.sampleRatio | quote }}
+  OTEL_EXPORT_TIMEOUT_MS: {{ .Values.telemetry.timeoutMs | quote }}
+
   DB_CONNECTION: pgsql
   DB_HOST: {{ printf "%s-postgres" (include "pr.fullname" .) | quote }}
   DB_PORT: {{ .Values.postgres.port | quote }}

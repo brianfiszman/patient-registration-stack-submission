@@ -1,0 +1,39 @@
+# Grafana Tempo (single binary) for the Patient Registration dev stack.
+# Ephemeral storage only; traces are retained for 24h in the running pod.
+replicas: 1
+
+tempo:
+  retention: 24h
+  multitenancyEnabled: false
+  reportingEnabled: false
+  memBallastSizeMbs: 64
+  resources:
+    requests:
+      cpu: 50m
+      memory: 128Mi
+    limits:
+      cpu: 300m
+      memory: 384Mi
+  receivers:
+    otlp:
+      protocols:
+        grpc:
+          endpoint: "0.0.0.0:4317"
+        http:
+          endpoint: "0.0.0.0:4318"
+  storage:
+    trace:
+      backend: local
+      local:
+        path: /var/tempo/traces
+      wal:
+        path: /var/tempo/wal
+
+persistence:
+  enabled: false
+
+serviceMonitor:
+  enabled: true
+  interval: 30s
+  additionalLabels:
+    release: obs

@@ -13,29 +13,33 @@ Implemented scope:
   metrics and ServiceMonitor.
 - **Phase 2 (Logs)** — Loki + Grafana Alloy, Laravel stderr logging and a logs
   dashboard.
-- **Phase 3 (Traces)** — planned in the
-  [GitHub Project](https://github.com/users/brianfiszman/projects/8) (OpenTelemetry
-  Collector + Tempo/Jaeger).
+- **Phase 3 (Traces)** — OpenTelemetry Collector, Grafana Tempo, Laravel
+  backend/queue-worker OTLP instrumentation, Loki↔Tempo correlation and a traces
+  dashboard.
 
 ## Scope and decisions
 
 | Decision | Value |
 |---|---|
 | Namespace | `observability` |
-| Helm releases | `obs` (kube-prometheus-stack), `loki`, `alloy`, `postgres-exporter` |
+| Helm releases | `obs` (kube-prometheus-stack), `loki`, `alloy`, `postgres-exporter`, `tempo`, `otel-collector` |
 | Metrics chart | `prometheus-community/kube-prometheus-stack` pinned to `96.9.1` |
 | Prometheus | `v3.17.0-distroless`, retention `24h`, scrape/evaluation `30s` |
 | Grafana | `13.4.0` |
 | Logs chart / image | `grafana/loki` chart `7.7.0`, image `grafana/loki:3.6.11` |
 | Log collector chart / image | `grafana/alloy` chart `1.17.0`, image `grafana/alloy:v1.23.0` |
 | PostgreSQL exporter chart / image | `prometheus-community/prometheus-postgres-exporter` `8.4.0`, image `quay.io/prometheuscommunity/postgres-exporter:v0.21.1` |
+| Traces chart / image | `grafana/tempo` chart `1.24.4`, image `grafana/tempo:2.9.0` |
+| OTel Collector chart / image | `open-telemetry/opentelemetry-collector` chart `0.185.0` (contrib image `0.167.0`) |
 | Metrics components | Prometheus, Grafana, kube-state-metrics, node-exporter, Prometheus Operator, postgres-exporter |
-| Metrics scrape targets | kubelet/cAdvisor, kube-state-metrics, node-exporter, Grafana, Prometheus/operator, postgres-exporter, Laravel backend `/metrics` |
+| Metrics scrape targets | kubelet/cAdvisor, kube-state-metrics, node-exporter, Grafana, Prometheus/operator, postgres-exporter, Laravel backend `/metrics`, Tempo, OTel Collector |
 | Log source | All pods in `patient-registration` (backend, worker, frontend, postgres, migration Jobs) |
+| Trace source | Laravel backend HTTP requests and queue jobs (worker), exported over OTLP/HTTP to the OTel Collector |
 | Loki mode | `SingleBinary`, filesystem storage on ephemeral `emptyDir`, `48h` retention |
+| Tempo mode | single binary, local filesystem on ephemeral storage, `24h` retention |
 | Alerting | Alertmanager disabled in dev; custom Prometheus rules in `observability/manifests/alert-rules.yaml` enabled |
 | Default Prometheus rules | Disabled in dev (`defaultRules.create: false`); project-specific dev rules are loaded instead |
-| Storage | Ephemeral (`emptyDir`); no PVC for Prometheus, Grafana or Loki in dev |
+| Storage | Ephemeral (`emptyDir`); no PVC for Prometheus, Grafana, Loki or Tempo in dev |
 | Access | `kubectl port-forward` via `make obs-urls`; no Ingress/TLS |
 | Credentials | Grafana admin credentials and Postgres exporter datasource secret generated in untracked `.env` |
 | Context guard | Refuses to run unless `kubectl config current-context` is `kind-patient-registration` |
@@ -57,19 +61,22 @@ Configured resources:
 | Prometheus Operator | 50m / 250m | 128Mi / 256Mi | ~30Mi |
 | kube-state-metrics | 20m / 100m | 64Mi / 256Mi | ~26Mi |
 | node-exporter | 10m / 100m | 24Mi / 64Mi | ~17Mi |
-| Loki (SingleBinary) | 50m / 300m | 128Mi / 384Mi | ~76Mi |
-| Grafana Alloy (DaemonSet) | 20m / 150m | 64Mi / 256Mi | ~66Mi |
-| postgres-exporter | 10m / 100m | 32Mi / 128Mi | ~10Mi |
+| Loki (SingleBinary) | 50m / 300m | 128Mi / 384Mi | ~63Mi |
+| Grafana Alloy (DaemonSet) | 20m / 150m | 64Mi / 256Mi | ~59Mi |
+| postgres-exporter | 10m / 100m | 32Mi / 128Mi | ~11Mi |
+| Tempo (single binary) | 50m / 300m | 128Mi / 384Mi | ~89Mi |
+| OTel Collector | 50m / 300m | 64Mi / 256Mi | ~46Mi |
 
 Measured total working set in the `observability` namespace with the
-application running: **~870 MiB**, within the Phase 1+2 <= 1.5 GB budget.
+application running: **~1.0 GiB** (~870 MiB metrics+logs plus ~135 MiB
+traces), within the Phase 1+2+3 <= 2 GB budget.
 
 ## Commands
 
 ```bash
-make obs-up       # install/upgrade metrics + logs + exporter, apply alerts and dashboards
+make obs-up       # install/upgrade metrics + logs + traces + exporter, apply alerts and dashboards
 make obs-status   # show Helm releases, observability pods and services
-make obs-urls     # port-forward Grafana (3000) and Prometheus (9090) in foreground
+make obs-urls     # port-forward Grafana (3000), Prometheus (9090) and Tempo (3200)
 make obs-down     # remove observability releases/namespace only; app data untouched
 ```
 
@@ -83,7 +90,7 @@ no credentials are committed to Git.
 Ports can be overridden if needed:
 
 ```bash
-make obs-urls OBS_GRAFANA_PORT=3001 OBS_PROMETHEUS_PORT=9091
+make obs-urls OBS_GRAFANA_PORT=3001 OBS_PROMETHEUS_PORT=9091 OBS_TEMPO_PORT=3201
 ```
 
 Grafana login:
@@ -181,6 +188,73 @@ repository and synced back with `make sync-backend`.
 3. **Grafana** discovers the Loki datasource from a ConfigMap labeled
    `grafana_datasource=1` (`uid: loki`).
 
+## Application tracing (Phase 3)
+
+Traces use a small OTLP/HTTP JSON exporter built into Laravel (no Composer
+dependency) and flow as:
+
+```
+Laravel backend / queue worker
+  -> http://otel-collector.observability.svc.cluster.local:4318/v1/traces
+  -> OTel Collector (OTLP gRPC)
+  -> tempo.observability.svc.cluster.local:4317
+  -> Tempo (queried by Grafana, uid: tempo)
+```
+
+### Laravel instrumentation
+
+- `backend/app/Support/Tracing/Tracer.php` and `Span.php` — minimal in-process
+  tracer that buffers spans per request/job and exports one OTLP/HTTP JSON
+  request. Export failures are ignored and bounded by a short timeout (300 ms
+  by default) so an unavailable collector can never break the app.
+- `backend/config/telemetry.php` — `OTEL_ENABLED` (default `false`),
+  `OTEL_EXPORTER_OTLP_ENDPOINT`, `OTEL_SERVICE_NAME`,
+  `OTEL_TRACES_SAMPLE_RATIO` (default `1.0`) and `OTEL_EXPORT_TIMEOUT_MS`.
+- `backend/app/Http/Middleware/TraceRequests.php` — creates a `SERVER` span per
+  HTTP request, honours an incoming W3C `traceparent` header, sets route/method/
+  status attributes, excludes `/metrics`, `/up` and `/health`, and adds
+  `trace_id`/`span_id` to Laravel `Context` so log records carry the trace id.
+  The span is ended and flushed in `terminate()` after the response is sent.
+- `backend/app/Providers/TracingServiceProvider.php` — creates `CLIENT` spans
+  for SQL queries executed inside an active trace, injects W3C `traceparent`
+  into queued job payloads through `Queue::createPayloadUsing()`, and creates a
+  `CONSUMER` span per queue job (`JobProcessing` → `JobProcessed`/`JobFailed`),
+  linking worker work to the HTTP request that queued it. Failed jobs set the
+  span status to error.
+- `charts/patient-registration/values.yaml` disables telemetry by default.
+  `charts/patient-registration/values-dev.yaml` enables it with the collector
+  endpoint. `configmap.yaml` renders the `OTEL_*` variables (included in the
+  `checksum/config` rollout annotation), and `worker.yaml` sets
+  `OTEL_SERVICE_NAME=patient-registration-worker` so worker spans are
+  distinguishable from backend spans.
+- Because tracing is disabled unless `OTEL_ENABLED=true`, the backend still
+  works without the observability stack and unit/feature tests are unaffected.
+
+### Collector and Tempo
+
+- `observability/otel-collector-values.yaml` installs
+  `open-telemetry/opentelemetry-collector` (`0.185.0`) as a single Deployment
+  with a `Service` named `otel-collector` (OTLP gRPC `4317`, OTLP HTTP `4318`,
+  internal metrics `8888`). Only the traces pipeline is enabled (logs/metrics
+  pipelines from the chart defaults are disabled), with `memory_limiter` and
+  `batch` processors and an `otlp_grpc` exporter to
+  `tempo.observability.svc.cluster.local:4317`. A ServiceMonitor labeled
+  `release: obs` scrapes collector metrics.
+- `observability/tempo-values.yaml` installs `grafana/tempo` (`1.24.4`,
+  image `grafana/tempo:2.9.0`) as a single-replica StatefulSet with local
+  filesystem storage on ephemeral storage, 24h retention, reporting disabled,
+  64 MB memory ballast and a ServiceMonitor labeled `release: obs`.
+- `observability/manifests/tempo-datasource-configmap.yaml` provisions the
+  Tempo datasource (`uid: tempo`) with node graph enabled and
+  traces-to-logs links to Loki. The Loki datasource defines a `TraceID` derived
+  field matching `"trace_id":"<32 hex>"` in log lines and links to Tempo.
+- `observability/port-forward.sh` and `make obs-urls` also forward Tempo on
+  port `3200`.
+
+Note: these are application-subtree changes in `backend/`. Per the repository
+workflow they should also be mirrored upstream in the standalone backend
+repository and synced back with `make sync-backend`.
+
 ## Dashboards provisioned as code
 
 All dashboards are ConfigMaps labeled `grafana_dashboard: "1"`; the Grafana
@@ -213,14 +287,22 @@ them automatically (allow 10-20 seconds after `make obs-up`).
   Logs, Postgres Logs, Migration Job Logs.
 - Time series: Log Volume by Pod (lines/min per pod).
 
+### `Patient Registration - Traces` (9 panels)
+
+- Stat panels: Spans Received (5m), Spans Exported (5m), Export Failures (5m),
+  Refused Spans (5m).
+- Time series: Collector Span Rate, Collector Processor Batch Size.
+- Tempo TraceQL tables: Recent Traces, Backend HTTP Spans, Queue Job Spans
+  (click a trace id to open the waterfall view in Explore).
+
 ## Verification performed
 
 Verified against the local kind cluster `patient-registration`:
 
-- **Phase 1 metrics**: all observability pods Ready; Prometheus targets **11/11
-  UP** (including postgres-exporter and Laravel backend `/metrics`); Grafana
-  health ok; Prometheus datasource and app dashboard loaded; live queries
-  returned `pods_ready=4`, `restarts_24h=0`, `deployments_available=4`,
+- **Phase 1 metrics**: all observability pods Ready; Prometheus targets
+  **13/13 UP** after Phase 3 (including postgres-exporter, Laravel backend
+  `/metrics`, Tempo and OTel Collector); Grafana health ok; Prometheus
+  datasource and app dashboard loaded; live queries returned `pods_ready=4`, `restarts_24h=0`, `deployments_available=4`,
   `desired_replicas=4`, `migration_succeeded=1`, `migration_failed=0`, job
   duration 3s, CPU/memory per pod and `PVCs Bound=2` / requested 2 GiB.
 - **stderr logging**: triggered an HTTP route that calls `Log::error` (test
@@ -234,9 +316,10 @@ Verified against the local kind cluster `patient-registration`:
   backend, worker, postgres and migration logs including worker mail logs and
   the backend error log; a metric query `sum(count_over_time(...[5m]))`
   returned live counts.
-- **Grafana as code**: datasources `Prometheus` (`uid: prometheus`) and `Loki`
-  (`uid: loki`) provisioned automatically; dashboards loaded through the API
-  with 23, 15 and 9 panels; Loki datasource proxy queries succeeded.
+- **Grafana as code**: datasources `Prometheus` (`uid: prometheus`), `Loki`
+  (`uid: loki`) and `Tempo` (`uid: tempo`) provisioned automatically;
+  dashboards loaded through the API with 23, 15, 9 and 9 panels; Loki
+  datasource proxy queries succeeded.
 - **Alert rules**: all 5 rules loaded with `health=ok`. A temporary failed Job
   named `patient-registration-migrate-failtest` triggered
   `PatientRegistrationMigrationJobFailed` firing; a temporary broken Deployment
@@ -258,20 +341,59 @@ Verified against the local kind cluster `patient-registration`:
   `make obs-down` removed the observability namespace (~7s) while application
   Deployments, PVCs, migration Job and app endpoints stayed intact; a fresh
   `make obs-up` recreated all resources, datasources and dashboards.
-- **Resource budget**: observed ~870 MiB working set for the observability
-  namespace with the application running.
+- **Traces**:
+  - `GET /api/patients` produced a Tempo trace with a
+    `patient-registration-backend` SERVER span `GET /api/patients`
+    (`http.response.status_code=200`) and a child CLIENT span
+    `SELECT patients` (`db.system.name=postgresql`).
+  - `POST /api/patients` produced one trace containing 8 spans across two
+    services: backend `POST /api/patients` SERVER span plus three DB child spans
+    (`SELECT patients`, `INSERT patients`, `INSERT jobs`), and worker
+    `queue App\Mail\PatientConfirmation` CONSUMER span (parent span id equals
+    the backend POST span id) plus three DB child spans (`SELECT patients`,
+    `SELECT jobs`, `DELETE jobs`). This confirms W3C `traceparent` propagation
+    from the HTTP request into the queued job.
+  - Tempo reported `tempo_ingester_traces_created_total=11` and
+    `tempo_distributor_spans_received_total=34` during the test run; collector
+    metrics reported `otelcol_receiver_accepted_spans{receiver="otlp",transport="http"} 2`
+    and `otelcol_exporter_sent_spans{exporter="otlp_grpc",...} 2` for a GET test
+    after removing the debug exporter.
+  - Worker log lines included
+    `{"trace_id":"e510ec0dee861bc5c0b16d73c53ca399","span_id":"2bb016eb4576f1fc"}`;
+    the Loki derived field was provisioned as
+    `matcherRegex: "trace_id":"([a-f0-9]{32})"` with
+    `url: ${__value.raw}` linking to `datasourceUid: tempo`, and a LogQL query
+    for `trace_id` returned the worker stream. The Tempo datasource was
+    provisioned with traces-to-logs links back to Loki.
+  - Grafana dashboard **Patient Registration - Traces** loaded with 9 panels and
+    TraceQL search (`{resource.service.name="patient-registration-backend" && span.http.request.method="POST"}`)
+    returned the POST traces; Prometheus scraped OTel Collector metrics (e.g.
+    accepted/exported span rates and batch size).
+  - Backend tests passed (13 tests, 50 assertions) and Pint checks passed on
+    changed files after Phase 3.
+- **Resource budget**: observed ~1.0 GiB working set for the observability
+  namespace with the application running, within the 2 GB budget including
+  traces.
 
 ## Known limitations
 
-- Prometheus, Grafana and Loki are ephemeral: `make obs-down` / `make obs-up`
-  starts with empty TSDB and Loki storage; Loki retention is 48h.
+- Prometheus, Grafana, Loki and Tempo are ephemeral: `make obs-down` /
+  `make obs-up` starts with empty TSDB, log and trace storage; Loki retention
+  is 48h and Tempo retention is 24h.
 - Alertmanager and external notifications are disabled in dev; alerts are
   evaluated in Prometheus only. The temporary test resources used to validate
   alerts were removed, though `increase()`-based pod alerts can remain active
   for their 10-15 minute window.
-- Traces (OpenTelemetry + Tempo/Jaeger) are Phase 3 and not installed yet.
+- Tracing is a lightweight manual OTLP exporter for Laravel: it instruments
+  HTTP requests, SQL queries and queue jobs only (no frontend/browser spans and
+  no full OpenTelemetry PHP auto-instrumentation). Spans are buffered per
+  request/job and exported on termination; export errors are silently ignored
+  and can drop spans, and SQL text is truncated to 500 characters without
+  bindings.
 - Container logs are collected as lines; multi-line PHP stack traces can appear
-  as separate log entries unless a Loki multiline stage is added later.
+  as separate log entries unless a Loki multiline stage is added later. Trace
+  context is appended to the log record as extra fields, so the `trace_id`
+  fragment may appear on its own line for multi-line log messages.
 - Laravel metrics use a dev-only file-backed store on the shared PVC,
   `/metrics` is unauthenticated in dev, and counters reset if that storage is
   wiped. Backend subtree changes need to be mirrored upstream.

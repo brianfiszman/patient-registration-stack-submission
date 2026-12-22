@@ -9,6 +9,12 @@ app:
   # kubectl logs and collected by the observability stack (Loki/Alloy).
   logChannel: stderr
 
+telemetry:
+  # Send traces to the opt-in OTel Collector when the observability stack is
+  # running. Export failures are ignored and time-boxed if it is not.
+  enabled: true
+  endpoint: http://otel-collector.observability.svc.cluster.local:4318
+
 backend:
   image:
     tag: dev

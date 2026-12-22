@@ -94,9 +94,9 @@ A lightweight observability stack can be installed in a separate
 `observability` namespace:
 
 ```bash
-make obs-up         # install/upgrade metrics + logs stack and dashboards/datasources
+make obs-up         # install/upgrade metrics + logs + traces stack and dashboards/datasources
 make obs-status     # show releases, pods and services
-make obs-urls       # port-forward Grafana (3000) and Prometheus (9090)
+make obs-urls       # port-forward Grafana (3000), Prometheus (9090) and Tempo (3200)
 make obs-down       # remove observability resources (app data untouched)
 ```
 
@@ -104,11 +104,14 @@ Metrics use kube-prometheus-stack (Prometheus, Grafana, kube-state-metrics,
 node-exporter, alert rules), `postgres-exporter` with a PostgreSQL dashboard,
 and Laravel HTTP/queue metrics from the backend `/metrics` endpoint. Logs use
 Loki + Grafana Alloy; the dev overlay sends Laravel, worker and migration logs
-to `stderr`, and application, PostgreSQL and logs dashboards are provisioned as
-code. Grafana credentials are generated into the untracked `.env` file by
-`make obs-secrets` (called from `make obs-up`). See
+to `stderr`. Traces use an OpenTelemetry Collector + Tempo, with Laravel
+backend/queue-worker OTLP spans and Loki↔Tempo correlation. Application,
+PostgreSQL, logs and traces dashboards are provisioned as code. Grafana
+credentials are generated into the untracked `.env` file by `make obs-secrets`
+(called from `make obs-up`). See
 [docs/observability.md](docs/observability.md) for architecture, resource
-budget, dashboards, alert rules, logging pipeline and verification evidence.
+budget, dashboards, alert rules, logging/tracing pipelines and verification
+evidence.
 
 ## Synchronizing application code
 

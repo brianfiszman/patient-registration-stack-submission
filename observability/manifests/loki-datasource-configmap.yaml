@@ -19,3 +19,8 @@ data:
         isDefault: false
         jsonData:
           maxLines: 1000
+          derivedFields:
+            - name: TraceID
+              matcherRegex: '"trace_id":"([a-f0-9]{32})"'
+              url: "$${__value.raw}"
+              datasourceUid: tempo

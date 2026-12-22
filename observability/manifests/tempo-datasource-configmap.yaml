@@ -1,0 +1,30 @@
+# Grafana Tempo datasource. The Grafana datasource sidecar discovers ConfigMaps
+# with the grafana_datasource=1 label and loads the datasource automatically.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: tempo-datasource
+  namespace: observability
+  labels:
+    grafana_datasource: "1"
+data:
+  tempo-datasource.yaml: |
+    apiVersion: 1
+    datasources:
+      - name: Tempo
+        type: tempo
+        uid: tempo
+        access: proxy
+        url: http://tempo.observability.svc.cluster.local:3200
+        isDefault: false
+        jsonData:
+          tracesToLogsV2:
+            datasourceUid: loki
+            spanStartTimeShift: "-1m"
+            spanEndTimeShift: "1m"
+            filterByTraceID: true
+            tags:
+              - key: service.name
+                value: service_name
+          nodeGraph:
+            enabled: true

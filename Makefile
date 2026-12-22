@@ -14,8 +14,11 @@ KPS_CHART_VERSION := 96.9.1
 LOKI_CHART_VERSION := 7.7.0
 ALLOY_CHART_VERSION := 1.17.0
 PG_EXPORTER_CHART_VERSION := 8.4.0
+TEMPO_CHART_VERSION := 1.24.4
+OTEL_COLLECTOR_CHART_VERSION := 0.185.0
 OBS_GRAFANA_PORT ?= 3000
 OBS_PROMETHEUS_PORT ?= 9090
+OBS_TEMPO_PORT ?= 3200
 
 .PHONY: help install up down reset migrate fresh storage-link backend-test frontend-test check logs sync sync-backend sync-frontend backend-sh frontend-sh ps \
 	dev-cluster dev-secrets dev-up dev-down dev-destroy dev-status dev-health dev-logs dev-restart dev-sh dev-migrate \
@@ -211,17 +214,32 @@ obs-up: obs-check obs-secrets ## Install the observability stack and app dashboa
 			--namespace $(OBS_NAMESPACE) \
 			-f observability/postgres-exporter-values.yaml \
 			--wait --timeout 3m; \
+		helm upgrade --install tempo grafana/tempo \
+			--version $(TEMPO_CHART_VERSION) \
+			--namespace $(OBS_NAMESPACE) \
+			-f observability/tempo-values.yaml \
+			--wait --timeout 5m; \
+		helm repo add open-telemetry https://open-telemetry.github.io/opentelemetry-helm-charts >/dev/null 2>&1 || true; \
+		helm repo update open-telemetry >/dev/null; \
+		helm upgrade --install otel-collector open-telemetry/opentelemetry-collector \
+			--version $(OTEL_COLLECTOR_CHART_VERSION) \
+			--namespace $(OBS_NAMESPACE) \
+			-f observability/otel-collector-values.yaml \
+			--wait --timeout 3m; \
 		kubectl apply -f observability/manifests/alert-rules.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/backend-metrics-servicemonitor.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/loki-datasource-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/tempo-datasource-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/logs-dashboard-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/postgres-dashboard-configmap.yaml >/dev/null; \
+		kubectl apply -f observability/manifests/traces-dashboard-configmap.yaml >/dev/null; \
 		kubectl apply -f observability/manifests/app-dashboard-configmap.yaml >/dev/null; \
 		echo ""; \
 		echo "Observability stack is ready."; \
 		echo "Run 'make obs-urls' in another terminal, then open:"; \
 		echo "  Grafana:    http://localhost:$(OBS_GRAFANA_PORT)"; \
 		echo "  Prometheus: http://localhost:$(OBS_PROMETHEUS_PORT)"; \
+		echo "  Tempo:      http://localhost:$(OBS_TEMPO_PORT)"; \
 		echo "Grafana user: $$GRAFANA_ADMIN_USER (password stored in .env)"
 
 obs-down: obs-check ## Remove the observability stack (app data is untouched)
@@ -234,6 +252,8 @@ obs-down: obs-check ## Remove the observability stack (app data is untouched)
 	fi
 	@if helm status alloy -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall alloy -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
 	@if helm status loki -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall loki -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
+	@if helm status otel-collector -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall otel-collector -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
+	@if helm status tempo -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall tempo -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
 	@if helm status postgres-exporter -n $(OBS_NAMESPACE) >/dev/null 2>&1; then helm uninstall postgres-exporter -n $(OBS_NAMESPACE) --wait --timeout 2m; fi
 	-helm uninstall $(OBS_RELEASE) -n $(OBS_NAMESPACE) --wait --timeout 2m
 	@pkill -f "[k]ubectl port-forward -n $(OBS_NAMESPACE)" 2>/dev/null || true
@@ -246,5 +266,5 @@ obs-status: obs-check ## Show observability pods, services and Helm release
 	kubectl get pods,svc -n $(OBS_NAMESPACE) -o wide 2>&1 || true
 
 obs-urls: obs-check ## Port-forward Grafana and Prometheus (foreground)
-	@OBS_NAMESPACE=$(OBS_NAMESPACE) OBS_GRAFANA_PORT=$(OBS_GRAFANA_PORT) OBS_PROMETHEUS_PORT=$(OBS_PROMETHEUS_PORT) \
+	@OBS_NAMESPACE=$(OBS_NAMESPACE) OBS_GRAFANA_PORT=$(OBS_GRAFANA_PORT) OBS_PROMETHEUS_PORT=$(OBS_PROMETHEUS_PORT) OBS_TEMPO_PORT=$(OBS_TEMPO_PORT) \
 		./observability/port-forward.sh

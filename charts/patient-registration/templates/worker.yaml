@@ -45,6 +45,11 @@ spec:
                 name: {{ include "pr.configName" . }}
             - secretRef:
                 name: {{ include "pr.secretName" . }}
+          env:
+            # Traces from the worker use their own service.name so requests and
+            # queue jobs are distinguishable in Grafana/Tempo.
+            - name: OTEL_SERVICE_NAME
+              value: {{ .Values.telemetry.workerServiceName | quote }}
           volumeMounts:
             - name: storage
               mountPath: /var/www/html/storage
