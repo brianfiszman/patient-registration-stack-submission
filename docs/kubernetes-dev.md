@@ -51,6 +51,8 @@ workflow.
 - `kubectl`
 - [Helm](https://helm.sh/) 3+
 - [Tilt](https://tilt.dev/)
+- `lsof` (used by `make dev-up` and `make dev-stop` to detect and stop Tilt on
+  `TILT_PORT`; preinstalled on macOS)
 
 On macOS with Homebrew:
 
@@ -69,11 +71,20 @@ make dev-up
 
 That single command:
 
-1. Creates the local kind cluster `patient-registration` and the
-   `patient-registration` namespace if they do not exist.
-2. Ensures an untracked `.env` exists with a generated Laravel `APP_KEY`.
-3. Starts `tilt up`, which renders the Helm chart, builds images on first use,
-   and deploys the stack in dependency order.
+1. Runs `make dev-cluster`: creates the local kind cluster
+   `patient-registration` and the `patient-registration` namespace if missing,
+   restores the kubeconfig with `kind export kubeconfig` if the
+   `kind-patient-registration` context is missing, always selects that
+   context, and validates that Docker/the kind node container is running and
+   the cluster has at least one Ready node.
+2. Runs `make dev-secrets`: ensures an untracked `.env` exists with a generated
+   Laravel `APP_KEY`.
+3. Checks `TILT_PORT` (default `10350`) for conflicts: if Tilt for this
+   repository is already running it prints the URL and exits 0; if another
+   process owns the port it fails with PID/command/cwd and suggests
+   `TILT_PORT=<port> make dev-up`.
+4. Starts `tilt up --port "$(TILT_PORT)"`, which renders the Helm chart, builds
+   images on first use, and deploys the stack in dependency order.
 
 Open:
 
@@ -82,6 +93,7 @@ Open:
 | Frontend (Vite + HMR) | http://localhost:5173 |
 | Backend API | http://localhost:8000 |
 | PostgreSQL | localhost:5434 |
+| Tilt UI | http://localhost:10350 (or `http://localhost:<TILT_PORT>`) |
 
 Edit files under `backend/` or `frontend/` normally. Changes are synced into
 the running pods; no image rebuild or pod rollout is needed.
@@ -89,25 +101,35 @@ the running pods; no image rebuild or pod rollout is needed.
 Stop the environment:
 
 ```bash
-make dev-down      # removes workloads, keeps database and storage PVCs
-make dev-destroy   # removes the namespace and all persistent data
+make dev-stop      # stop this repository's Tilt on TILT_PORT (Ctrl-C alternative)
+make dev-down      # stop Tilt first, then remove workloads; keeps database and storage PVCs
+make dev-destroy   # stop Tilt first, then remove the namespace and all persistent data
 ```
+
+`make dev-down` and `make dev-destroy` depend on `make dev-stop`, so they
+never leave a stale Tilt process holding port `10350`. A typical full teardown
+is `make dev-stop` (optional), `make obs-down` if observability is running, and
+then `make dev-down` or `make dev-destroy`.
 
 ## Commands
 
 | Command | Purpose |
 |---|---|
-| `make dev-up` | Create cluster if needed, generate secrets, start Tilt in the foreground. |
-| `make dev-down` | Delete Deployments, Services, ConfigMaps and Secrets. PVCs and completed migration Jobs are kept, so data survives and migrations do not re-run unnecessarily. |
-| `make dev-destroy` | Delete the `patient-registration` namespace, including PVCs and Jobs. |
+| `make dev-up` | Ensure cluster/context/secrets, check `TILT_PORT` for conflicts, start Tilt in the foreground (`tilt up --port "$(TILT_PORT)"`, default `10350`). If this repository's Tilt is already running it prints the URL and exits 0; a foreign process on the port fails with a clear error and a `TILT_PORT=<port>` suggestion. |
+| `make dev-stop` | Stop only this repository's Tilt listening on `TILT_PORT`: verifies process cwd and `tilt`/`tilt-dev*` command, sends `TERM`, waits, falls back to `KILL`, and confirms the port is free. Exits 0 if none is running and refuses to kill unrelated processes. |
+| `make dev-down` | Runs `make dev-stop`, then deletes Deployments, Services, ConfigMaps and Secrets. PVCs and completed migration Jobs are kept, so data survives and migrations do not re-run unnecessarily. |
+| `make dev-destroy` | Runs `make dev-stop`, then deletes the `patient-registration` namespace, including PVCs and Jobs. |
 | `make dev-status` | Show pods, services and PVCs. |
 | `make dev-health` | Show pods and recent namespace events. |
 | `make dev-logs SERVICE=backend` | Follow logs for one service (`backend`, `worker`, `frontend`, `postgres`). |
 | `make dev-restart SERVICE=backend` | Restart one Deployment. |
 | `make dev-sh SERVICE=backend` | Open a shell inside one service. |
 | `make dev-migrate` | Run `php artisan migrate --force` manually in the backend pod. |
-| `make dev-cluster` | Create the kind cluster and namespace only. |
+| `make dev-cluster` | Create the kind cluster/namespace if missing; restore kubeconfig if the `kind-patient-registration` context is missing; select that context; validate Docker/the kind node container running, cluster reachable and at least one Ready node. |
 | `make dev-secrets` | Create `.env` from `.env.example` if missing and append an `APP_KEY` if absent. |
+
+`TILT_PORT` (default `10350`) is configurable for both `make dev-up` and
+`make dev-stop`; `lsof` is required for the port checks.
 
 The Docker Compose targets (`make up`, `make down`, `make install`, ...) remain
 unchanged and available.
@@ -254,6 +276,16 @@ The environment was verified end to end against a real kind cluster:
   updated the DOM through HMR without a document reload (`performance.timeOrigin`
   unchanged and an in-page marker survived).
 
+## Troubleshooting
+
+| Symptom | What to check / do |
+|---|---|
+| `make dev-up` reports Tilt is already running on `:10350` | An existing Tilt for this repository is active; the command prints `http://localhost:<TILT_PORT>` and exits 0 without starting a second instance. Use it, or run `make dev-stop` (or Ctrl-C in the Tilt terminal) and retry `make dev-up`. |
+| `make dev-up` says port `10350` is in use by another process | The listener is not this repository's Tilt (the error shows PID, command and cwd). Do not kill unrelated processes; free the port or start on another port with `TILT_PORT=<port> make dev-up`. `make dev-stop` refuses to stop non-Tilt or foreign-cwd processes. |
+| `make dev-up` fails before Tilt starts (kind node not running, cluster unreachable, no Ready nodes, context missing) | Run `make dev-cluster`: it re-exports the kubeconfig if the `kind-patient-registration` context is missing, always selects that context, and validates Docker, the kind node container, cluster reachability and Ready nodes. Start Docker and, if needed, `docker start patient-registration-control-plane`, then retry `make dev-up`. |
+| `make dev-stop`/`make dev-up` says `lsof` is missing | `lsof` is required for Tilt port checks; install it (preinstalled on macOS) or stop Tilt with Ctrl-C / use `TILT_PORT=<port>` where applicable. |
+| Stale Tilt after `dev-destroy` or `obs-down` | `make dev-down`/`make dev-destroy` stop this repository's Tilt first via `make dev-stop`. For a full reset run `make dev-stop` (optional), `make obs-down` when installed, then `make dev-down` or `make dev-destroy`, and `make dev-up` afterwards; `dev-cluster` restores the kind context/validates the cluster. |
+
 ## Limitations
 
 - The environment targets a single-node local kind cluster. The storage PVC is
@@ -267,5 +299,6 @@ The environment was verified end to end against a real kind cluster:
   migrations.
 - The chart is designed for local development. It does not include Ingress,
   TLS, external secret managers, or production replicas.
-- `make dev-up` runs Tilt in the foreground. Stop it with `Ctrl-C`, then
-  `make dev-down` to remove cluster workloads while keeping data.
+- `make dev-up` runs Tilt in the foreground. Stop it with `Ctrl-C` or
+  `make dev-stop`, then `make dev-down` to remove cluster workloads while
+  keeping data; `make dev-down`/`make dev-destroy` stop Tilt automatically.

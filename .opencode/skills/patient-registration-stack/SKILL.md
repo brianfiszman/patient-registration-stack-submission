@@ -57,13 +57,19 @@ Every skill lives under `.opencode/skills/<name>/SKILL.md`.
    the validator is read-only, and the release gate reviews and pushes.
 6. **Stay inside the local kind context.** `make obs-*` refuses any context
    other than `kind-patient-registration`; Tilt allows only that context.
+   `make dev-cluster` restores/selects `kind-patient-registration` and validates
+   the kind node/cluster before `make dev-up` starts Tilt.
 7. **Respect the observability memory budget**: <= 2 GB total working set
    including traces (observed ~1.0 GiB). Do not add components/limits without
    measuring.
 8. **Clean up temporary resources** (failing test Jobs, temporary workloads,
    test namespaces, extra port-forwards) and do not leave orphan unowned
-   background shells. `make dev-down`/`make obs-down` lifecycle semantics must
-   stay intact.
+   background shells. `make dev-up` refuses a second Tilt on `TILT_PORT`
+   (`10350` default) and reports port conflicts clearly; `make dev-stop` stops
+   only this repo's Tilt (cwd/comm check, `TERM` then `KILL` fallback), and
+   `make dev-down`/`make dev-destroy` depend on it. Use `TILT_PORT=<port>` if
+   `10350` is occupied by an unrelated process; never kill foreign processes.
+   `make dev-down`/`make obs-down` lifecycle semantics must stay intact.
 9. **Update memory and skills when reality changes**: after a milestone,
    incident, or repeated mistake, update `docs/agent-context.md`, the relevant
    skill/AGENTS.md, and add a GitHub issue for follow-up instead of leaving
@@ -80,14 +86,15 @@ make logs
 make sync             # pull both app subtrees from upstream main
 
 # kind + Tilt dev environment
-make dev-cluster      # create kind cluster + patient-registration namespace
-make dev-up           # create cluster/.env, run Tilt foreground (hot reload)
+make dev-cluster      # create kind cluster/namespace; restore/select context; validate node/cluster
+make dev-up           # preflight TILT_PORT + cluster/.env, run Tilt foreground (hot reload)
+make dev-stop         # stop only this repo's Tilt on TILT_PORT (default 10350)
 make dev-status / dev-health
 make dev-logs SERVICE=backend|worker|frontend|postgres
 make dev-restart SERVICE=backend
 make dev-migrate
-make dev-down         # remove workloads, keep PVC data
-make dev-destroy      # delete namespace and persistent data
+make dev-down         # dev-stop + remove workloads, keep PVC data
+make dev-destroy      # dev-stop + delete namespace and persistent data
 
 # Observability (opt-in, namespace observability)
 make obs-up           # install/upgrade metrics + logs + traces + alerts/dashboards

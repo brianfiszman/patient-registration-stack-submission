@@ -97,6 +97,17 @@ GitHub Wiki:
    that reviews and pushes. Follow-ups go into GitHub Project #9 with problem +
    acceptance criteria.
 
+8. **Dev lifecycle is guarded and idempotent.** `make dev-cluster` restores/
+   selects `kind-patient-registration` and validates Docker, the kind node,
+   cluster reachability and Ready nodes. `make dev-up` preflights `TILT_PORT`
+   (default `10350`): an existing Tilt for this repo prints its URL and exits 0;
+   a foreign listener fails with PID/command/cwd and suggests `TILT_PORT=<port>`.
+   `make dev-stop` stops only this repo's Tilt (`TERM` then `KILL`, port-free
+   check), and `make dev-down`/`make dev-destroy` depend on it. Verified live
+   2026-12-21: already-running, stop, no-op stop, foreign-process refusal,
+   `dev-down` with Tilt alive (workloads removed, PVCs kept) and context
+   selection.
+
 ## Incidents and reusable lessons
 
 - **Grafana cold start `database: failing` / missing dashboards (`5ead169`)**:

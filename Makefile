@@ -19,9 +19,10 @@ OTEL_COLLECTOR_CHART_VERSION := 0.185.0
 OBS_GRAFANA_PORT ?= 3000
 OBS_PROMETHEUS_PORT ?= 9090
 OBS_TEMPO_PORT ?= 3200
+TILT_PORT ?= 10350
 
 .PHONY: help install up down reset migrate fresh storage-link backend-test frontend-test check logs sync sync-backend sync-frontend backend-sh frontend-sh ps \
-	dev-cluster dev-secrets dev-up dev-down dev-destroy dev-status dev-health dev-logs dev-restart dev-sh dev-migrate \
+	dev-cluster dev-secrets dev-up dev-stop dev-down dev-destroy dev-status dev-health dev-logs dev-restart dev-sh dev-migrate \
 	obs-check obs-secrets obs-up obs-down obs-status obs-urls
 
 help:
@@ -87,8 +88,44 @@ ps: ## Show service status
 # ---------------------------------------------------------------------------
 
 dev-cluster: ## Create the local kind cluster and namespace if missing
-	@kind get clusters 2>/dev/null | grep -qx $(KIND_CLUSTER) || \
-		kind create cluster --name $(KIND_CLUSTER) --wait 120s
+	@if ! kind get clusters 2>/dev/null | grep -qx "$(KIND_CLUSTER)"; then \
+		echo "Creating kind cluster $(KIND_CLUSTER)..."; \
+		kind create cluster --name "$(KIND_CLUSTER)" --wait 120s || { \
+			echo "Error: failed to create kind cluster $(KIND_CLUSTER). Is Docker running?"; \
+			exit 1; \
+		}; \
+	fi
+	@if ! kubectl config get-contexts -o name 2>/dev/null | grep -qx "kind-$(KIND_CLUSTER)"; then \
+		echo "Context kind-$(KIND_CLUSTER) is missing; exporting kubeconfig from kind..."; \
+		kind export kubeconfig --name "$(KIND_CLUSTER)" || { \
+			echo "Error: could not export kubeconfig for kind cluster $(KIND_CLUSTER). Is Docker running?"; \
+			exit 1; \
+		}; \
+	fi
+	@kubectl config use-context "kind-$(KIND_CLUSTER)" >/dev/null || { \
+		echo "Error: could not select kubectl context kind-$(KIND_CLUSTER)."; \
+		exit 1; \
+	}
+	@node_container="$(KIND_CLUSTER)-control-plane"; \
+	if command -v docker >/dev/null 2>&1; then \
+		container_state="$$(docker inspect -f '{{.State.Status}}' "$$node_container" 2>/dev/null || true)"; \
+		if [ -n "$$container_state" ] && [ "$$container_state" != "running" ]; then \
+			echo "Error: kind node container $$node_container is $$container_state, not running."; \
+			echo "Start Docker and run 'docker start $$node_container', then retry 'make dev-up'."; \
+			exit 1; \
+		fi; \
+	fi; \
+	if ! kubectl get nodes --request-timeout=10s >/dev/null 2>&1; then \
+		echo "Error: cannot reach kind cluster $(KIND_CLUSTER) on context kind-$(KIND_CLUSTER)."; \
+		echo "Check Docker is running and the kind node container $$node_container is up (e.g. 'docker ps -a --filter name=$$node_container'), then retry 'make dev-up'."; \
+		exit 1; \
+	fi; \
+	ready_nodes="$$(kubectl get nodes --no-headers 2>/dev/null | awk '$$2 == "Ready" { count++ } END { print count + 0 }')"; \
+	if [ "$$ready_nodes" -lt 1 ]; then \
+		echo "Error: kind cluster $(KIND_CLUSTER) has no Ready nodes. If Docker or $$node_container was stopped, start it and retry 'make dev-up'."; \
+		kubectl get nodes 2>/dev/null || true; \
+		exit 1; \
+	fi
 	@kubectl create namespace $(K8S_NAMESPACE) --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 	@echo "Cluster $(KIND_CLUSTER) ready (context kind-$(KIND_CLUSTER))"
 
@@ -103,10 +140,78 @@ dev-secrets: ## Ensure .env exists and contains an APP_KEY
 	fi
 
 dev-up: dev-cluster dev-secrets ## Start the environment with hot reload (foreground)
-	@set -a; . ./.env; set +a; \
-		tilt up
+	@port="$(TILT_PORT)"; \
+	if [ "$$port" != "0" ]; then \
+		if ! command -v lsof >/dev/null 2>&1; then \
+			echo "Error: 'lsof' is required to check whether Tilt is already running on port $$port."; \
+			echo "Install lsof or start Tilt on a free port with 'TILT_PORT=<port> make dev-up'."; \
+			exit 1; \
+		fi; \
+		pid="$$(lsof -nP -iTCP:"$$port" -sTCP:LISTEN -t 2>/dev/null | head -n 1)"; \
+		if [ -n "$$pid" ]; then \
+			cwd="$$(lsof -a -p "$$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"; \
+			repo_root="$$(pwd -P)"; \
+			cmd="$$(ps -p "$$pid" -o comm= 2>/dev/null | head -n 1)"; \
+			cmd="$${cmd##*/}"; \
+			case "$$cmd" in tilt|tilt-dev*) is_tilt=1 ;; *) is_tilt=0 ;; esac; \
+			if [ "$$cwd" = "$$repo_root" ] && [ "$$is_tilt" -eq 1 ]; then \
+				echo "Tilt for this repository is already running on port $$port (PID $$pid): http://localhost:$$port"; \
+				echo "It is still active, so no second instance was started. To restart it: run 'make dev-stop' (or press Ctrl-C in the Tilt terminal), then run 'make dev-up'."; \
+				exit 0; \
+			fi; \
+			echo "Error: port $$port is already in use by PID $$pid ($${cmd:-unknown command}, cwd: $${cwd:-unknown}), not the Tilt instance for this repository."; \
+			echo "Free port $$port or start Tilt on another port with 'TILT_PORT=<port> make dev-up'."; \
+			exit 1; \
+		fi; \
+	fi; \
+	set -a; . ./.env; set +a; \
+	tilt up --port "$$port"
 
-dev-down: ## Stop the environment but keep database and storage data
+dev-stop: ## Stop the Tilt instance running for this repository on TILT_PORT (default 10350)
+	@port="$(TILT_PORT)"; \
+	if ! command -v lsof >/dev/null 2>&1; then \
+		echo "Cannot stop Tilt by port: 'lsof' is not installed. Stop Tilt with Ctrl-C in its terminal or install lsof."; \
+		exit 1; \
+	fi; \
+	pid="$$(lsof -nP -iTCP:"$$port" -sTCP:LISTEN -t 2>/dev/null | head -n 1)"; \
+	if [ -z "$$pid" ]; then \
+		echo "No Tilt instance for this repository is running on port $$port."; \
+		exit 0; \
+	fi; \
+	cwd="$$(lsof -a -p "$$pid" -d cwd -Fn 2>/dev/null | sed -n 's/^n//p' | head -n 1)"; \
+	repo_root="$$(pwd -P)"; \
+	cmd="$$(ps -p "$$pid" -o comm= 2>/dev/null | head -n 1)"; \
+	cmd="$${cmd##*/}"; \
+	case "$$cmd" in tilt|tilt-dev*) is_tilt=1 ;; *) is_tilt=0 ;; esac; \
+	if [ "$$cwd" != "$$repo_root" ] || [ "$$is_tilt" -ne 1 ]; then \
+		echo "Port $$port is in use by PID $$pid ($${cmd:-unknown command}, cwd: $${cwd:-unknown}), not the Tilt instance for this repository ($$repo_root); not stopping it."; \
+		exit 1; \
+	fi; \
+	echo "Stopping Tilt for this repository on port $$port (PID $$pid)..."; \
+	kill -TERM "$$pid" 2>/dev/null || true; \
+	for i in $$(seq 1 50); do \
+		if ! kill -0 "$$pid" 2>/dev/null && [ -z "$$(lsof -nP -iTCP:"$$port" -sTCP:LISTEN -t 2>/dev/null)" ]; then break; fi; \
+		sleep 0.2; \
+	done; \
+	if kill -0 "$$pid" 2>/dev/null; then \
+		echo "Tilt (PID $$pid) did not stop after TERM; sending KILL."; \
+		kill -KILL "$$pid" 2>/dev/null || true; \
+		for i in $$(seq 1 25); do \
+			kill -0 "$$pid" 2>/dev/null || break; \
+			sleep 0.2; \
+		done; \
+	fi; \
+	for i in $$(seq 1 25); do \
+		[ -z "$$(lsof -nP -iTCP:"$$port" -sTCP:LISTEN -t 2>/dev/null)" ] && break; \
+		sleep 0.2; \
+	done; \
+	if [ -n "$$(lsof -nP -iTCP:"$$port" -sTCP:LISTEN -t 2>/dev/null)" ]; then \
+		echo "Error: port $$port is still in use after stopping Tilt (PID $$pid)."; \
+		exit 1; \
+	fi; \
+	echo "Tilt stopped (PID $$pid); port $$port is free."
+
+dev-down: dev-stop ## Stop the environment but keep database and storage data
 	@# Tilt applies manifests with kubectl rather than creating a Helm
 	@# release, so the workloads are removed directly. PersistentVolumeClaims
 	@# are deliberately not deleted so data survives.
@@ -115,7 +220,7 @@ dev-down: ## Stop the environment but keep database and storage data
 		-l app.kubernetes.io/part-of=patient-registration --ignore-not-found
 	@echo "Environment stopped. Persistent volumes were kept."
 
-dev-destroy: ## Stop the environment and delete all persistent data
+dev-destroy: dev-stop ## Stop the environment and delete all persistent data
 	kubectl delete namespace $(K8S_NAMESPACE) --ignore-not-found --wait
 	@echo "Environment and persistent data removed."
 

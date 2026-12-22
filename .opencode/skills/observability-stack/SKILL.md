@@ -38,7 +38,10 @@ Worker spans use `OTEL_SERVICE_NAME=patient-registration-worker`.
 ## Commands and lifecycle
 
 ```bash
-make dev-up       # kind + .env + Tilt app stack (foreground; runs in shell)
+make dev-up       # dev-cluster + .env + Tilt app stack (foreground; TILT_PORT preflight)
+make dev-stop     # stop only this repo's Tilt on TILT_PORT (default 10350)
+make dev-down     # dev-stop first, then remove app workloads; keep PVCs/data
+make dev-destroy  # dev-stop first, then delete app namespace and all data
 make obs-up       # obs-check + obs-secrets, Helm upgrades, apply manifests (idempotent)
 make obs-status   # Helm release status + observability pods/services
 make obs-urls     # port-forward Grafana:3000, Prometheus:9090, Tempo:3200 (foreground)
@@ -47,6 +50,17 @@ make obs-down     # delete Prometheus CR first, uninstall releases, delete names
 
 - `make obs-check` refuses to run unless current context is
   `kind-patient-registration` and that kind cluster exists.
+- `make dev-cluster` creates the kind cluster/namespace if missing, restores the
+  kubeconfig with `kind export kubeconfig` if the context is missing, always
+  selects `kind-patient-registration`, and validates Docker/the kind node
+  container running, cluster reachability and at least one Ready node.
+- `make dev-up` checks `TILT_PORT` (default `10350`) before launching
+  `tilt up --port`: an existing Tilt for this repo prints its URL and exits 0;
+  a foreign process on the port fails with PID/command/cwd and suggests
+  `TILT_PORT=<port> make dev-up`. `make dev-stop` verifies process cwd and
+  `tilt`/`tilt-dev*` command, sends `TERM` then falls back to `KILL`, confirms
+  the port is free, exits 0 if none is running, and refuses to kill unrelated
+  processes. `make dev-down`/`make dev-destroy` depend on `dev-stop`.
 - `make obs-secrets` creates untracked `.env` from `.env.example` if needed and
   generates `GRAFANA_ADMIN_USER` / `GRAFANA_ADMIN_PASSWORD`. `make obs-up` also
   creates `grafana-admin` and `postgres-exporter-datasource` Secrets. Never
@@ -58,7 +72,10 @@ make obs-down     # delete Prometheus CR first, uninstall releases, delete names
   idempotent (~7s) and must not restart pods when nothing changed.
 - `make obs-down` removes only the observability namespace; app Deployments,
   PVCs, migration Job and endpoints must remain. It kills observability
-  port-forwards.
+  port-forwards and does not stop Tilt. For a full teardown run
+  `make dev-stop` (optional), `make obs-down` when installed, then
+  `make dev-down` or `make dev-destroy`; `make dev-up` afterwards restores the
+  kind context via `dev-cluster` and preflights `TILT_PORT` cleanly.
 - `observability/port-forward.sh` exits the whole script if any one
   port-forward dies. A Tempo/Grafana/Prometheus restart (rollout, eviction)
   kills it: simply re-run `make obs-urls` in a fresh shell. Override ports with
@@ -182,7 +199,11 @@ Expected healthy state: 7 dashboards (23/15/9/9/16/18/21 panels), 3 datasources
 
 | Symptom | Cause | Fix |
 |---|---|---|
-| `Refusing to manage observability on context ...` or Tilt guard | Wrong kubectl context | Switch to `kind-patient-registration`; run `make dev-cluster` if missing. |
+| `Refusing to manage observability on context ...` or Tilt guard | Wrong/missing kubectl context or kind node/cluster down | Run `make dev-cluster` (restores missing kubeconfig via `kind export kubeconfig`, selects `kind-patient-registration`, validates Docker/node/cluster/Ready nodes); start Docker/`docker start patient-registration-control-plane` if prompted. |
+| `make dev-up` says Tilt is already running on `:10350` | Existing Tilt for this repository is still active | Use the printed URL, or run `make dev-stop` (or Ctrl-C in Tilt) then `make dev-up`; a second instance is intentionally refused. |
+| `make dev-up` says port `10350` is in use by another process | Foreign process occupies `TILT_PORT` | Error shows PID/command/cwd; free the port or use `TILT_PORT=<port> make dev-up`. `make dev-stop` refuses to kill non-Tilt or foreign-cwd processes. |
+| `make dev-up`/`make dev-stop` says `lsof` missing | Port preflight requires `lsof` | Install `lsof` (preinstalled on macOS) or stop Tilt with Ctrl-C / use `TILT_PORT=<port>` where applicable. |
+| Stale Tilt after `dev-destroy`/`obs-down` or `dev-up` fails before Tilt | Teardown/context ordering | `dev-down`/`dev-destroy` call `dev-stop` first; full reset: `make dev-stop` (optional), `make obs-down`, `make dev-down`/`dev-destroy`, then `make dev-up` (`dev-cluster` restores context/validates cluster). |
 | Grafana `"database": "failing"`, 404 dashboards, sidecar timeout logs | Cold-start provisioning timeout/SQLite lock | Keep hardening values above; wait 1-2 min; if wedged, delete Grafana pod once and recheck sidecar `200 OK`. |
 | Dashboards/datasources missing | Sidecar still syncing or ConfigMap labels wrong | Wait cold ~1-2 min; ConfigMaps need `grafana_dashboard: "1"` / `grafana_datasource: "1"`; check sidecar logs. |
 | Drilldown Traces "No data", 500 `empty ring` / `error querying generators` | Tempo metrics-generator disabled or `local-blocks` override missing | Apply Tempo values above via `make obs-up`; traffic + wait 20-30s; retest `/api/metrics/query_range`. |
@@ -212,6 +233,9 @@ Never claim a fix from static inspection alone; cite live commands/output.
 - Only operate on `kind-patient-registration`; no Ingress/TLS or external access
   is configured in dev.
 - Leave the user's foreground `make dev-up` and `make obs-urls` shells running
-  unless asked; after a rollout kills `obs-urls`, restart it.
+  unless asked; after a rollout kills `obs-urls`, restart it. Use `make dev-stop`
+  to stop this repo's Tilt safely on `TILT_PORT` (default `10350`); `make
+  dev-down`/`make dev-destroy` call it automatically, and `make obs-down` does
+  not stop Tilt.
 - Single writer: coordinate before editing shared observability files; do not
   overwrite other agents' in-progress work.

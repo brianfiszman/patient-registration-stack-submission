@@ -66,15 +66,24 @@ For hot reload without image rebuilds or pod restarts, use the Kubernetes
 workflow instead of Compose:
 
 ```bash
-make dev-up         # Create kind cluster if needed, start Tilt with hot reload
+make dev-up         # Ensure cluster/context, start Tilt with hot reload (foreground)
+make dev-stop       # Stop this repo's Tilt on TILT_PORT (Ctrl-C alternative)
 make dev-status     # Show pods, services and persistent volume claims
 make dev-logs SERVICE=backend
 make dev-sh SERVICE=backend
 make dev-restart SERVICE=frontend
 make dev-migrate    # Run migrations manually
-make dev-down       # Stop workloads, keep database and uploaded photos
-make dev-destroy    # Remove the namespace and all persistent data
+make dev-down       # Stop Tilt, remove workloads, keep database and uploaded photos
+make dev-destroy    # Stop Tilt, remove the namespace and all persistent data
 ```
+
+`make dev-up` checks `TILT_PORT` (default `10350`) first: an existing Tilt for
+this repository prints its URL and exits 0, while a foreign process holding the
+port fails with a clear error and suggests `TILT_PORT=<port> make dev-up`. `make dev-stop`
+stops only this repository's Tilt; `make dev-down` and `make dev-destroy` run
+it automatically before teardown. `make dev-cluster` restores/selects the
+`kind-patient-registration` context and validates the kind node/cluster before
+`tilt up` starts.
 
 The entry point is `make dev-up`. Tilt enforces the startup order
 (postgres → migration Job → backend and worker → frontend) and syncs source

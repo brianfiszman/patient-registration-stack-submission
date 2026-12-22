@@ -420,9 +420,10 @@ curl -s -G http://localhost:9090/api/v1/query \
 ### Common tasks
 
 ```bash
-make dev-down            # stop app workloads; PVCs and data preserved
-make dev-destroy         # delete app namespace and persistent data
-make obs-down            # remove observability namespace only
+make dev-stop            # stop this repo's Tilt on TILT_PORT (default 10350)
+make dev-down            # stop Tilt first, then app workloads; PVCs and data preserved
+make dev-destroy         # stop Tilt first, then delete app namespace and persistent data
+make obs-down            # remove observability namespace only (does not stop Tilt)
 make obs-up              # reconcile/upgrade observability stack (idempotent)
 make obs-urls OBS_GRAFANA_PORT=3001 OBS_PROMETHEUS_PORT=9091 OBS_TEMPO_PORT=3201
 make dev-logs SERVICE=worker
@@ -442,7 +443,9 @@ curl -s 'http://localhost:3200/api/search?q=%7Bresource.service.name%3D%22patien
 
 | Symptom | What to check / do |
 |---|---|
-| `Refusing to manage observability on context ...` or Tilt context guard | Run `kubectl config current-context`; expected `kind-patient-registration`. Create/select it with `make dev-cluster`. |
+| `Refusing to manage observability on context ...` or Tilt context guard | Run `kubectl config current-context`; expected `kind-patient-registration`. Run `make dev-cluster`: it restores missing kubeconfig (`kind export kubeconfig`), always selects `kind-patient-registration`, and validates Docker/the kind node container, cluster reachability and Ready nodes. |
+| `make dev-up` reports Tilt already running or port `10350` busy | If it is Tilt for this repo, `dev-up` prints the URL and exits 0 (use it, or `make dev-stop` then `make dev-up`). If a foreign process owns `TILT_PORT`, `dev-up` fails with PID/command/cwd and suggests `TILT_PORT=<port> make dev-up`; `make dev-stop` only stops this repo's Tilt and refuses unrelated processes. |
+| `make dev-up` fails before Tilt (node container stopped / cluster unreachable / no Ready nodes / missing `lsof`) | Run `make dev-cluster` for clear context/node/cluster errors (`docker start patient-registration-control-plane`, start Docker); `lsof` is required for Tilt port checks. `make dev-down`/`make dev-destroy` stop Tilt first; full teardown is `make dev-stop` (optional) + `make obs-down` + `make dev-down`/`dev-destroy`, then `make dev-up`. |
 | `make dev-up` fails with missing `APP_KEY` or `DB_PASSWORD` | Run `make dev-secrets`; inspect `.env` (untracked) and ensure `DB_PASSWORD` is set (`secret` in `.env.example`). |
 | `.env` has no Grafana password | Run `make obs-secrets` or `make obs-up`; it appends `GRAFANA_ADMIN_PASSWORD` if missing. |
 | Port already in use (`3000`/`9090`/`3200`/`8000`) | Stop old port-forwards (`pkill -f "kubectl port-forward -n observability"`) or override with `OBS_*_PORT=...`; use `make obs-urls OBS_GRAFANA_PORT=3001 OBS_PROMETHEUS_PORT=9091 OBS_TEMPO_PORT=3201`. |
